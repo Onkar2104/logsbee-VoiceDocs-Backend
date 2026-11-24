@@ -13,6 +13,7 @@ class DocumentMetadata(BaseModel):
 
 
 class DocumentCreate(DocumentMetadata):
+    create_case: bool = False
     client_id: uuid.UUID | None = None
     case_id: uuid.UUID | None = None
     title: str = Field(min_length=1, max_length=255)
@@ -84,6 +85,8 @@ class DocumentAssociationResponse(DocumentAssociation):
 
 
 class LinkedDocumentResponse(BaseModel):
+    legal_category: str | None = None
+    document_type: str | None = None
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     title: str
