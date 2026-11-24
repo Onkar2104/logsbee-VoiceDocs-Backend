@@ -91,3 +91,22 @@ class ClientPagination(BaseModel):
 class ClientListResponse(BaseModel):
     items: list[ClientResponse]
     pagination: ClientPagination
+
+
+class ClientAssignmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: uuid.UUID
+
+
+class ClientAssignmentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    assigned_by: uuid.UUID
+    assigned_at: datetime
+
+
+class ClientAssignmentListResponse(BaseModel):
+    items: list[ClientAssignmentResponse]
+    pagination: ClientPagination

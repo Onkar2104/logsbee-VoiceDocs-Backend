@@ -1,12 +1,12 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.dependencies.current_user import get_current_user
+from app.api.dependencies.current_user import get_current_user, get_access_token
 from app.db.session import get_db
-from app.schemas.client import ClientCreate, ClientUpdate, ClientResponse, ClientListResponse
+from app.schemas.client import ClientCreate, ClientUpdate, ClientResponse, ClientListResponse, ClientAssignmentCreate, ClientAssignmentResponse, ClientAssignmentListResponse
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.client_service import ClientService
 
@@ -44,3 +44,24 @@ def archive_client(client_id: uuid.UUID, db: Session = Depends(get_db), user: Lo
 @router.post("/{client_id}/restore", response_model=ClientResponse)
 def restore_client(client_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     return ClientService.set_archived(db, user, client_id, False)
+
+
+@router.get("/{client_id}/assignments", response_model=ClientAssignmentListResponse)
+def list_assignments(client_id: uuid.UUID, page: int = Query(1, ge=1),
+                     page_size: int = Query(10, ge=1, le=100),
+                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return ClientService.list_assignments(db, user, client_id, page, page_size)
+
+
+@router.post("/{client_id}/assignments", response_model=ClientAssignmentResponse, status_code=201)
+def assign_user(client_id: uuid.UUID, data: ClientAssignmentCreate,
+                db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user),
+                access_token: str = Depends(get_access_token)):
+    return ClientService.assign_user(db, user, client_id, data.user_id, access_token)
+
+
+@router.delete("/{client_id}/assignments/{user_id}", status_code=204, response_class=Response)
+def remove_assignment(client_id: uuid.UUID, user_id: uuid.UUID,
+                      db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    ClientService.remove_assignment(db, user, client_id, user_id)
+    return Response(status_code=204)

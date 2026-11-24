@@ -41,3 +41,26 @@ class ClientRepository:
             (page - 1) * page_size
         ).limit(page_size).all()
         return items, total
+
+
+    @staticmethod
+    def assignment_query(db, client):
+        return db.query(ClientAssignment).filter(
+            ClientAssignment.account_id == client.account_id,
+            ClientAssignment.client_id == client.id,
+        )
+
+    @classmethod
+    def get_assignment(cls, db, client, user_id):
+        return cls.assignment_query(db, client).filter(
+            ClientAssignment.user_id == user_id
+        ).one_or_none()
+
+    @classmethod
+    def list_assignments(cls, db, client, page, page_size):
+        query = cls.assignment_query(db, client)
+        total = query.count()
+        items = query.order_by(
+            ClientAssignment.assigned_at.desc(), ClientAssignment.id.desc()
+        ).offset((page - 1) * page_size).limit(page_size).all()
+        return items, total

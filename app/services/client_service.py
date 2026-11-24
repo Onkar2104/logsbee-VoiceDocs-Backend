@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
+from app.integrations.logsbee.client import logsbee_client
 from app.models.client import Client, ClientAssignment
 from app.repositories.client_repository import ClientRepository
 
@@ -87,3 +88,50 @@ class ClientService:
         cls.commit(db)
         db.refresh(client)
         return client
+
+
+    @classmethod
+    def list_assignments(cls, db, user, client_id, page, page_size):
+        client = cls.get_visible(db, user, client_id, "clients.assign")
+        items, total = ClientRepository.list_assignments(db, client, page, page_size)
+        pages = (total + page_size - 1) // page_size
+        return {"items": items, "pagination": {
+            "page": page, "page_size": page_size, "total_records": total,
+            "total_pages": pages, "has_next": page < pages, "has_previous": page > 1,
+        }}
+
+    @classmethod
+    def assign_user(cls, db, user, client_id, target_user_id, access_token):
+        # Check access before contacting the identity service.
+        cls.get_visible(db, user, client_id, "clients.assign")
+        logsbee_client.verify_same_account_member(access_token, target_user_id)
+        # Serialize assignment changes with archive/update operations.
+        client = cls.get_visible(db, user, client_id, "clients.assign", lock=True)
+        if client.is_archived:
+            raise HTTPException(409, "Restore the client before assigning users.")
+        if ClientRepository.get_assignment(db, client, target_user_id):
+            raise HTTPException(409, "User is already assigned to this client.")
+        assignment = ClientAssignment(
+            account_id=client.account_id, client_id=client.id,
+            user_id=target_user_id, assigned_by=uuid.UUID(user.id),
+        )
+        db.add(assignment)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "uq_client_assignment_user":
+                raise HTTPException(409, "User is already assigned to this client.") from exc
+            raise
+        db.refresh(assignment)
+        return assignment
+
+    @classmethod
+    def remove_assignment(cls, db, user, client_id, target_user_id):
+        client = cls.get_visible(db, user, client_id, "clients.assign", lock=True)
+        assignment = ClientRepository.get_assignment(db, client, target_user_id)
+        if assignment is None:
+            raise HTTPException(404, "Client assignment not found.")
+        # Do not require current membership: stale assignments must be removable.
+        db.delete(assignment)
+        cls.commit(db)
