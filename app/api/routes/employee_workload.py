@@ -1,0 +1,82 @@
+import uuid
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from app.api.dependencies.current_user import get_current_user, get_access_token
+from app.db.session import get_db
+from app.integrations.logsbee.client import logsbee_client
+from app.models.client import Client, ClientAssignment, CaseAssignment
+from app.models.document import Document
+from app.services.client_service import ClientService
+
+router = APIRouter(prefix="/employees", tags=["Employee workload"])
+
+def scope(user):
+    account, actor, admin = ClientService.require_permission(user, "clients.assign")
+    if not admin:
+        raise HTTPException(403, "Organization administrator required.")
+    return account, actor
+
+def employee(token, account, employee_id):
+    try:
+        with httpx.Client(base_url=logsbee_client.base_url, timeout=logsbee_client.timeout) as client:
+            response = client.get(f"/api/employees/{employee_id}", headers={"Authorization": f"Bearer {token}"})
+        if response.status_code == 404:
+            raise HTTPException(404, "Employee not found.")
+        if response.is_error:
+            raise HTTPException(503, "Employee verification unavailable.")
+        data = response.json()
+        if data.get("account_id") != str(account) or data.get("id") != str(employee_id):
+            raise HTTPException(404, "Employee not found.")
+        return data
+    except (httpx.RequestError, ValueError):
+        raise HTTPException(503, "Employee verification unavailable.")
+
+def counts(db, account, employee_id):
+    return {
+        "assigned_clients": db.query(ClientAssignment).filter_by(account_id=account, user_id=employee_id).count(),
+        "assigned_cases": db.query(CaseAssignment).filter_by(account_id=account, user_id=employee_id).count(),
+        "documents": db.query(Document).filter_by(account_id=account, owner_user_id=employee_id, is_deleted=False).count(),
+    }
+
+@router.get("/{employee_id}/workload")
+def workload(employee_id: uuid.UUID, db: Session = Depends(get_db), user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    account, _ = scope(user)
+    employee(token, account, employee_id)
+    return counts(db, account, employee_id)
+
+class Transfer(BaseModel):
+    target_user_id: uuid.UUID
+
+@router.post("/{employee_id}/reassign")
+def reassign(employee_id: uuid.UUID, data: Transfer, db: Session = Depends(get_db), user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    account, actor = scope(user)
+    target = data.target_user_id
+    if target == employee_id:
+        raise HTTPException(422, "Select another employee.")
+    employee(token, account, employee_id)
+    recipient = employee(token, account, target)
+    member = logsbee_client.get_member_summary(token, target)
+    if recipient.get("is_active") is not True or recipient.get("is_deleted") is not False or member.get("account_id") != str(account) or member.get("id") != str(target) or member.get("can_view_clients") is not True or member.get("can_view_cases") is not True:
+        raise HTTPException(422, "Recipient must be active with client and case viewing permissions.")
+    # Lock parent clients in deterministic order, matching existing assignment routes.
+    db.query(Client).filter_by(account_id=account).order_by(Client.id).with_for_update().all()
+    clients = db.query(ClientAssignment).filter_by(account_id=account, user_id=employee_id).all()
+    cases = db.query(CaseAssignment).filter_by(account_id=account, user_id=employee_id).all()
+    try:
+        for client_id in {row.client_id for row in clients + cases}:
+            if not db.query(ClientAssignment).filter_by(account_id=account, client_id=client_id, user_id=target).first():
+                db.add(ClientAssignment(account_id=account, client_id=client_id, user_id=target, assigned_by=actor))
+        for row in cases:
+            if not db.query(CaseAssignment).filter_by(account_id=account, case_id=row.case_id, user_id=target).first():
+                db.add(CaseAssignment(account_id=account, client_id=row.client_id, case_id=row.case_id, user_id=target, assigned_by=actor))
+            db.delete(row)
+        for row in clients:
+            db.delete(row)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Assignments changed concurrently. Please retry.")
+    return {"transferred_clients": len(clients), "transferred_cases": len(cases), "remaining": counts(db, account, employee_id)}

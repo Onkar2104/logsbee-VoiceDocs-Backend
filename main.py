@@ -4,6 +4,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.employee_workload import router as employee_workload_router
 from app.api.routes.cases import router as cases_router
 from app.api.routes.client_files import router as client_files_router
 from app.api.routes.clients import router as clients_router
@@ -72,6 +73,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(employee_workload_router, prefix=settings.api_v1_prefix)
 app.include_router(cases_router, prefix=settings.api_v1_prefix)
 app.include_router(client_files_router, prefix=settings.api_v1_prefix)
 app.include_router(clients_router, prefix=settings.api_v1_prefix)
