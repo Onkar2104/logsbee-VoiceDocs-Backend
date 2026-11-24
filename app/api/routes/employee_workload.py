@@ -216,3 +216,28 @@ def deletion_authorization(employee_id: uuid.UUID, db: Session = Depends(get_db)
     return {"account_id": str(account), "employee_id": str(employee_id),
             "actor_id": str(actor), "assignments_blocked": True,
             "assigned_clients": 0, "assigned_cases": 0}
+
+
+@router.post("/{employee_id}/recover-assignments")
+def recover_assignments(employee_id: uuid.UUID, db: Session = Depends(get_db),
+                        user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    """Release a freeze only after identity reactivation has committed."""
+    account, actor = scope(user)
+    params = {"account": account, "employee": employee_id}
+    blocked = db.execute(text("""
+        SELECT blocked FROM employee_assignment_guards
+        WHERE account_id = :account AND user_id = :employee FOR UPDATE
+    """), params).scalar_one_or_none()
+    # Verify committed identity status while holding the guard lock.
+    target = employee(token, account, employee_id)
+    if target.get("is_active") is not True or target.get("is_deleted") is not False:
+        raise HTTPException(409, "Restore and activate the employee before recovering assignments.")
+    if blocked is True:
+        db.execute(text("""
+            UPDATE employee_assignment_guards SET blocked = false
+            WHERE account_id = :account AND user_id = :employee
+        """), params)
+        db.add(EmployeeAudit(account_id=account, actor_id=actor, employee_id=employee_id,
+                             action="employee_assignment_unblocked", details={}))
+    db.commit()
+    return {"assignments_blocked": False, "changed": blocked is True}
