@@ -1,7 +1,8 @@
 import uuid
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+from app.api.routes.preferences import _get_or_create
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from app.api.dependencies.current_user import get_current_user, get_access_token
@@ -80,3 +81,41 @@ def reassign(employee_id: uuid.UUID, data: Transfer, db: Session = Depends(get_d
         db.rollback()
         raise HTTPException(409, "Assignments changed concurrently. Please retry.")
     return {"transferred_clients": len(clients), "transferred_cases": len(cases), "remaining": counts(db, account, employee_id)}
+
+
+class EmployeePreferencesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    default_language: str | None = Field(default=None, min_length=2, max_length=12,
+                                          pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]+)?$")
+    automatic_backup_enabled: bool | None = None
+
+def preference_values(row):
+    return {"default_language": row.default_language,
+            "automatic_backup_enabled": row.automatic_backup_enabled}
+
+def verify_settings_target(user, token, employee_id):
+    account, _ = scope(user)
+    target = employee(token, account, employee_id)
+    if target.get("is_deleted") is not False:
+        raise HTTPException(409, "Restore the employee before managing preferences.")
+
+@router.get("/{employee_id}/preferences")
+def employee_preferences(employee_id: uuid.UUID, db: Session = Depends(get_db),
+                         user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    verify_settings_target(user, token, employee_id)
+    return preference_values(_get_or_create(db, employee_id))
+
+@router.patch("/{employee_id}/preferences")
+def update_employee_preferences(employee_id: uuid.UUID, payload: EmployeePreferencesUpdate,
+                                db: Session = Depends(get_db), user=Depends(get_current_user),
+                                token: str = Depends(get_access_token)):
+    verify_settings_target(user, token, employee_id)
+    changes = payload.model_dump(exclude_unset=True)
+    if any(value is None for value in changes.values()):
+        raise HTTPException(422, "Preference values cannot be null.")
+    row = _get_or_create(db, employee_id)
+    for field, value in changes.items():
+        setattr(row, field, value)
+    db.commit()
+    db.refresh(row)
+    return preference_values(row)
