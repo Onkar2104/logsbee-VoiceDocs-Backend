@@ -65,3 +65,11 @@ def remove_assignment(client_id: uuid.UUID, user_id: uuid.UUID,
                       db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     ClientService.remove_assignment(db, user, client_id, user_id)
     return Response(status_code=204)
+
+
+@router.get("/{client_id}/documents")
+def list_client_documents(client_id: uuid.UUID, page: int = Query(1, ge=1),
+                          page_size: int = Query(10, ge=1, le=100),
+                          db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.document_association_service import DocumentAssociationService
+    return DocumentAssociationService.list(db, user, client_id, None, page, page_size)

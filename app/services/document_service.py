@@ -59,14 +59,20 @@ class DocumentService:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        from app.services.document_association_service import DocumentAssociationService
+        DocumentAssociationService.validate(db, user, data.client_id, data.case_id)
         remote = None
         if cls._automatic_backup_enabled(db, uuid.UUID(user.id)):
             try:
                 remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
             except HTTPException:
                 remote = None
+        # Drive helpers may commit; revalidate under a parent lock before saving.
+        DocumentAssociationService.validate(db, user, data.client_id, data.case_id, lock=True)
         document = Document(
             id=document_id,
+            client_id=data.client_id,
+            case_id=data.case_id,
             title=title,
             content=data.content,
             **legal_metadata,

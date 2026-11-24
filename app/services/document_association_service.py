@@ -1,0 +1,103 @@
+import uuid
+
+from fastapi import HTTPException
+from sqlalchemy import or_
+
+from app.models.document import Document, DocumentShare
+from app.services.client_service import ClientService
+from app.services.case_service import CaseService
+
+
+class DocumentAssociationService:
+    @staticmethod
+    def validate(db, user, client_id, case_id, lock=False):
+        if client_id is None:
+            if case_id is not None:
+                raise HTTPException(422, "Select a client before selecting a case.")
+            return
+        client = ClientService.get_visible(db, user, client_id, "clients.view", lock=lock)
+        if client.is_archived:
+            raise HTTPException(409, "Cannot link documents to an archived client.")
+        if case_id is not None:
+            case, _ = CaseService.get_visible(db, user, case_id, "cases.view")
+            if case.client_id != client.id:
+                raise HTTPException(422, "Case does not belong to the selected client.")
+            if case.is_archived:
+                raise HTTPException(409, "Cannot link documents to an archived case.")
+
+    @staticmethod
+    def can_manage(document, user):
+        return document.owner_user_id == uuid.UUID(user.id) or bool(
+            user.role and user.role.is_system_role and user.role.name.strip().lower() == "admin"
+        )
+
+    @classmethod
+    def get(cls, db, user, document_id):
+        from app.services.document_service import DocumentService
+        document = DocumentService._get_visible_document(db, document_id, user)
+        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user)}
+        if document.client_id is not None:
+            try:
+                ClientService.get_visible(db, user, document.client_id)
+                result["client_id"] = document.client_id
+                if document.case_id is not None:
+                    CaseService.get_visible(db, user, document.case_id)
+                    result["case_id"] = document.case_id
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404):
+                    raise
+        return result
+
+    @classmethod
+    def set(cls, db, user, document_id, data):
+        from app.services.document_service import DocumentService
+        document = DocumentService._get_visible_document(db, document_id, user)
+        if not cls.can_manage(document, user):
+            raise HTTPException(403, "Only the document owner or organization admin can change associations.")
+        # Validate destination and serialize with client/case archive operations.
+        cls.validate(db, user, data.client_id, data.case_id, lock=True)
+        document = db.query(Document).filter(
+            Document.id == document_id, Document.account_id == uuid.UUID(user.account_id),
+            Document.is_deleted.is_(False),
+        ).populate_existing().with_for_update().one_or_none()
+        if document is None:
+            raise HTTPException(404, "Document not found.")
+        if not cls.can_manage(document, user):
+            raise HTTPException(403, "Association management denied.")
+        document.client_id = data.client_id
+        document.case_id = data.case_id
+        document.updated_by = uuid.UUID(user.id)
+        ClientService.commit(db)
+        return {"client_id": data.client_id, "case_id": data.case_id, "can_manage": True}
+
+    @classmethod
+    def list(cls, db, user, client_id, case_id, page, page_size):
+        client = ClientService.get_visible(db, user, client_id)
+        account_id, user_id, admin = ClientService.require_permission(user, "clients.view")
+        if case_id is not None:
+            case, _ = CaseService.get_visible(db, user, case_id)
+            if case.client_id != client.id:
+                raise HTTPException(404, "Case not found.")
+        query = db.query(Document).filter(
+            Document.account_id == account_id, Document.client_id == client.id,
+            Document.is_deleted.is_(False),
+        )
+        if case_id is not None:
+            query = query.filter(Document.case_id == case_id)
+        if not admin:
+            query = query.filter(or_(
+                Document.owner_user_id == user_id,
+                db.query(DocumentShare.id).filter(
+                    DocumentShare.document_id == Document.id,
+                    DocumentShare.shared_with_user_id == user_id,
+                ).exists(),
+            ))
+        total = query.count()
+        items = query.order_by(Document.updated_at.desc(), Document.id.desc()).offset(
+            (page - 1) * page_size
+        ).limit(page_size).all()
+        pages = (total + page_size - 1) // page_size
+        from app.schemas.document import LinkedDocumentResponse
+        return {"items": [LinkedDocumentResponse.model_validate(item) for item in items],
+                "pagination": {"page": page, "page_size": page_size, "total_records": total,
+                "total_pages": pages, "has_next": page < pages, "has_previous": page > 1}}

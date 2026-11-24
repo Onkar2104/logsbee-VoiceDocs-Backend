@@ -50,3 +50,12 @@ def archive_case(case_id: uuid.UUID, db: Session = Depends(get_db),
 def restore_case(case_id: uuid.UUID, db: Session = Depends(get_db),
                  user: LogsbeeUserContext = Depends(get_current_user)):
     return CaseService.set_archived(db, user, case_id, False)
+
+
+@router.get("/cases/{case_id}/documents")
+def list_case_documents(case_id: uuid.UUID, page: int = Query(1, ge=1),
+                        page_size: int = Query(10, ge=1, le=100),
+                        db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.document_association_service import DocumentAssociationService
+    case, _ = CaseService.get_visible(db, user, case_id)
+    return DocumentAssociationService.list(db, user, case.client_id, case_id, page, page_size)

@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 from app.api.dependencies.current_user import get_access_token, get_current_user
 from app.db.session import get_db
 from app.schemas.document import (
-    DocumentCreate, DocumentUpdate, DocumentResponse,
+    DocumentCreate, DocumentUpdate, DocumentResponse, DocumentAssociation, DocumentAssociationResponse,
     DocumentShareCreate, DocumentShareResponse, EditRequestDecision,
 )
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.document_service import DocumentService
+from app.services.document_association_service import DocumentAssociationService
 from app.services.docx_converter import html_to_docx
 from app.services.legal_document_catalog import get_legal_catalog, get_legal_context, validate_document_metadata
 
@@ -541,3 +542,14 @@ def list_document_shares(document_id: uuid.UUID, db: Session = Depends(get_db), 
 @router.delete("/{document_id}/shares/{target_user_id}")
 def revoke_document_share(document_id: uuid.UUID, target_user_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     return DocumentService.revoke_share(db, document_id, target_user_id, user)
+
+@router.get("/{document_id}/association", response_model=DocumentAssociationResponse)
+def get_document_association(document_id: uuid.UUID, db: Session = Depends(get_db),
+                             user: LogsbeeUserContext = Depends(get_current_user)):
+    return DocumentAssociationService.get(db, user, document_id)
+
+
+@router.put("/{document_id}/association", response_model=DocumentAssociationResponse)
+def set_document_association(document_id: uuid.UUID, data: DocumentAssociation,
+                             db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return DocumentAssociationService.set(db, user, document_id, data)
