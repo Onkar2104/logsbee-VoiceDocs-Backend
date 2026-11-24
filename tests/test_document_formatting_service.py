@@ -1152,14 +1152,14 @@ def test_legal_formatting_uses_verbatim_fallback_when_corrective_retry_fails(mon
 
 
 @pytest.mark.parametrize(
-    ("primary_failure", "expected_status"),
+    ("primary_failure", "expected_detail"),
     [
-        ("service_unavailable", 503),
-        ("timeout", 502),
+        ("service_unavailable", "temporarily overloaded"),
+        ("timeout", "did not respond in time"),
     ],
 )
 def test_gemini_fallback_timeout_preserves_primary_failure_classification(
-    monkeypatch, primary_failure, expected_status
+    monkeypatch, primary_failure, expected_detail
 ):
     import httpx
     from app.core.config import settings
@@ -1190,12 +1190,11 @@ def test_gemini_fallback_timeout_preserves_primary_failure_classification(
     with pytest.raises(HTTPException) as error:
         DocumentFormattingService.format_transcript("A short source document.")
 
-    assert error.value.status_code == expected_status
-    assert len(calls) == 3
-    if expected_status == 503:
-        assert "temporarily overloaded" in error.value.detail
-    else:
-        assert "temporarily unavailable" in error.value.detail
+    assert error.value.status_code == 503
+    assert len(calls) == 4
+    assert calls[0] == calls[1]
+    assert len(set(calls)) == 3
+    assert expected_detail in error.value.detail
 
 
 def test_divorce_petition_layout_normalizer_removes_duplicate_relief_heading_and_joins_honorific():
