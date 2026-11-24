@@ -18,7 +18,7 @@ class ClientRepository:
     def get_visible(cls, db, account_id, user_id, is_admin, client_id, lock=False):
         query = cls.scoped_query(db, account_id, user_id, is_admin).filter(Client.id == client_id)
         if lock:
-            query = query.with_for_update()
+            query = query.populate_existing().with_for_update()
         return query.one_or_none()
 
     @classmethod

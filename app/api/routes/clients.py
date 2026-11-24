@@ -73,3 +73,21 @@ def list_client_documents(client_id: uuid.UUID, page: int = Query(1, ge=1),
                           db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     from app.services.document_association_service import DocumentAssociationService
     return DocumentAssociationService.list(db, user, client_id, None, page, page_size)
+
+
+@router.get("/{client_id}/summary")
+def client_summary(client_id: uuid.UUID, db: Session = Depends(get_db),
+                   user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_service import CaseService
+    from app.services.document_association_service import DocumentAssociationService
+    from fastapi import HTTPException
+    ClientService.get_visible(db, user, client_id)
+    result = {"total_cases": None, "active_cases": None, "documents": None}
+    try:
+        result["total_cases"] = CaseService.list(db, user, client_id, 1, 1, None, None, "all")["pagination"]["total_records"]
+        result["active_cases"] = CaseService.list(db, user, client_id, 1, 1, None, "active", "active")["pagination"]["total_records"]
+    except HTTPException as exc:
+        if exc.status_code not in (403, 404):
+            raise
+    result["documents"] = DocumentAssociationService.list(db, user, client_id, None, 1, 1)["pagination"]["total_records"]
+    return result

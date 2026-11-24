@@ -35,7 +35,7 @@ class DocumentAssociationService:
     def get(cls, db, user, document_id):
         from app.services.document_service import DocumentService
         document = DocumentService._get_visible_document(db, document_id, user)
-        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user)}
+        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user), "association_hidden": False}
         if document.client_id is not None:
             try:
                 ClientService.get_visible(db, user, document.client_id)
@@ -46,6 +46,7 @@ class DocumentAssociationService:
             except HTTPException as exc:
                 if exc.status_code not in (403, 404):
                     raise
+                result["association_hidden"] = True
         return result
 
     @classmethod

@@ -80,6 +80,7 @@ class DocumentAssociation(BaseModel):
 
 class DocumentAssociationResponse(DocumentAssociation):
     can_manage: bool = False
+    association_hidden: bool = False
 
 
 class LinkedDocumentResponse(BaseModel):
