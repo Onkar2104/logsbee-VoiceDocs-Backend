@@ -5,6 +5,7 @@ from app.models.employee_audit import EmployeeAudit
 from pydantic import BaseModel, ConfigDict, Field
 from app.api.routes.preferences import _get_or_create
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from app.api.dependencies.current_user import get_current_user, get_access_token
 from app.db.session import get_db
@@ -159,3 +160,35 @@ def deletion_readiness(employee_id: uuid.UUID, db: Session = Depends(get_db),
         blockers.append("reassignment_required")
     return {"workload": workload, "prerequisites_met": not blockers,
             "deletion_enabled": False, "blockers": blockers + ["atomic_deletion_guard_pending"]}
+
+
+@router.post("/{employee_id}/prepare-deletion")
+def prepare_deletion(employee_id: uuid.UUID, db: Session = Depends(get_db),
+                     user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    """Persist a fail-closed assignment block; does not delete identity."""
+    account, actor = scope(user)
+    target = employee(token, account, employee_id)
+    if employee_id == actor or str(target.get("role_name") or "").strip().lower() in {"admin", "super admin"}:
+        raise HTTPException(403, "Administrator accounts are protected.")
+    if target.get("is_active") is not False or target.get("is_deleted") is not False:
+        raise HTTPException(409, "Employee must be inactive and not deleted.")
+    params = {"account": account, "employee": employee_id}
+    db.execute(text("""
+        INSERT INTO employee_assignment_guards (account_id, user_id, blocked)
+        VALUES (:account, :employee, true)
+        ON CONFLICT (account_id, user_id) DO UPDATE SET blocked = true
+    """), params)
+    # Recheck after acquiring the guard row lock.
+    target = employee(token, account, employee_id)
+    if target.get("is_active") is not False or target.get("is_deleted") is not False:
+        db.rollback()
+        raise HTTPException(409, "Employee status changed. Retry.")
+    workload = counts(db, account, employee_id)
+    db.add(EmployeeAudit(account_id=account, actor_id=actor, employee_id=employee_id,
+                         action="employee_assignment_blocked", details={
+                             "assigned_clients": workload["assigned_clients"],
+                             "assigned_cases": workload["assigned_cases"]}))
+    db.commit()
+    return {"assignments_blocked": True, "workload": workload,
+            "reassignment_required": bool(workload["assigned_clients"] or workload["assigned_cases"]),
+            "deletion_enabled": False}
