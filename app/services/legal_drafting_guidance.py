@@ -40,7 +40,7 @@ def get_legal_drafting_guidance(legal_context: dict) -> str:
             "(7) dishonour date and the exact bank return reason; "
             "(8) prior demand/contact attempts only as supplied; "
             "(9) the supplied statutory reference, if any; "
-            "(10) precise demand and response period only as supplied; "
+            "(10) precise demand and response period only when supplied; "
             "(11) consequences stated in the source, without exaggeration; "
             "(12) rights-reserved closing; (13) आपला विश्वासू, sender name/address, "
             "date and place. "
