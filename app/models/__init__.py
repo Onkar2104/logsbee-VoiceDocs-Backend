@@ -1,3 +1,4 @@
+from app.models.client_file import ClientFile
 from app.models.client import Client, ClientAssignment, ClientCase
 from app.models.document import Document, DocumentShare
 from app.models.document_format_version import DocumentFormatVersion
@@ -6,6 +7,7 @@ from app.models.user_preferences import UserPreferences
 from app.models.user_settings import UserSettings
 
 __all__ = [
+    "ClientFile",
     "Client", "ClientAssignment", "ClientCase",
     "Document", "DocumentShare", "DocumentFormatVersion", "AudioRecording", "GoogleDriveConnection",
     "GoogleOAuthState", "UserPreferences", "UserSettings",
