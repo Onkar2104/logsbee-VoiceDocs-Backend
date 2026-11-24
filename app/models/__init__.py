@@ -1,3 +1,4 @@
+from app.models.employee_audit import EmployeeAudit
 from app.models.client_file import ClientFile
 from app.models.client import Client, ClientAssignment, ClientCase
 from app.models.document import Document, DocumentShare

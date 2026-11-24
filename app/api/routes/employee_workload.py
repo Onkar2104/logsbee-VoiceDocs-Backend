@@ -1,6 +1,7 @@
 import uuid
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from app.models.employee_audit import EmployeeAudit
 from pydantic import BaseModel, ConfigDict, Field
 from app.api.routes.preferences import _get_or_create
 from sqlalchemy.orm import Session
@@ -76,6 +77,7 @@ def reassign(employee_id: uuid.UUID, data: Transfer, db: Session = Depends(get_d
             db.delete(row)
         for row in clients:
             db.delete(row)
+        db.add(EmployeeAudit(account_id=account, actor_id=actor, employee_id=employee_id, action='assignments_transferred', details={'target_user_id': str(target), 'clients': len(clients), 'cases': len(cases)}))
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -114,8 +116,26 @@ def update_employee_preferences(employee_id: uuid.UUID, payload: EmployeePrefere
     if any(value is None for value in changes.values()):
         raise HTTPException(422, "Preference values cannot be null.")
     row = _get_or_create(db, employee_id)
+    account, actor = scope(user)
+    before = preference_values(row)
     for field, value in changes.items():
         setattr(row, field, value)
+    after = preference_values(row)
+    if before != after:
+        db.add(EmployeeAudit(account_id=account, actor_id=actor, employee_id=employee_id, action='preferences_updated', details={'before': before, 'after': after}))
     db.commit()
     db.refresh(row)
     return preference_values(row)
+
+
+@router.get("/activity")
+def activity(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+             db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account, _ = scope(user)
+    q = db.query(EmployeeAudit).filter_by(account_id=account)
+    total = q.count()
+    rows = q.order_by(EmployeeAudit.created_at.desc(), EmployeeAudit.id.desc()).offset((page-1)*page_size).limit(page_size).all()
+    return {"items": [{"id": r.id, "actor_id": r.actor_id, "employee_id": r.employee_id,
+                       "action": r.action, "details": r.details, "created_at": r.created_at} for r in rows],
+            "pagination": {"page": page, "page_size": page_size, "total_records": total,
+                           "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
