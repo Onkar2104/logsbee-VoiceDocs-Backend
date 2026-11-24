@@ -104,9 +104,9 @@ class ClientService:
     def assign_user(cls, db, user, client_id, target_user_id, access_token):
         # Check access before contacting the identity service.
         cls.get_visible(db, user, client_id, "clients.assign")
-        logsbee_client.verify_same_account_member(access_token, target_user_id)
-        # Serialize assignment changes with archive/update operations.
+        # Acquire the parent lock before checking recipient membership.
         client = cls.get_visible(db, user, client_id, "clients.assign", lock=True)
+        logsbee_client.verify_same_account_member(access_token, target_user_id)
         if client.is_archived:
             raise HTTPException(409, "Restore the client before assigning users.")
         if ClientRepository.get_assignment(db, client, target_user_id):
