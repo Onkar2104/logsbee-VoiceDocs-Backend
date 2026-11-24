@@ -72,3 +72,53 @@ def list_case_documents(case_id: uuid.UUID, page: int = Query(1, ge=1),
     from app.services.document_association_service import DocumentAssociationService
     case, _ = CaseService.get_visible(db, user, case_id)
     return DocumentAssociationService.list(db, user, case.client_id, case_id, page, page_size)
+
+
+@router.get("/cases/{case_id}/assignments")
+def list_case_assignments(case_id: uuid.UUID, page: int = Query(1, ge=1),
+                          page_size: int = Query(10, ge=1, le=100),
+                          db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.models.client import CaseAssignment
+    case, _ = CaseService.get_visible(db, user, case_id, "clients.assign")
+    q = db.query(CaseAssignment).filter_by(account_id=case.account_id, case_id=case.id)
+    total = q.count()
+    rows = q.order_by(CaseAssignment.assigned_at.desc(), CaseAssignment.id.desc()).offset((page-1)*page_size).limit(page_size).all()
+    return {"items": [{"user_id": row.user_id, "assigned_at": row.assigned_at} for row in rows],
+            "pagination": {"page": page, "page_size": page_size, "total_records": total,
+                           "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+
+
+@router.put("/cases/{case_id}/assignments/{user_id}", status_code=204)
+def assign_lawyer(case_id: uuid.UUID, user_id: uuid.UUID,
+                  db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user),
+                  access_token: str = Depends(get_access_token)):
+    from app.models.client import CaseAssignment
+    from app.integrations.logsbee.client import logsbee_client
+    from app.services.client_service import ClientService
+    from fastapi import Response
+    case, client = CaseService.get_visible(db, user, case_id, "clients.assign", lock=True)
+    CaseService.require_active(client)
+    if case.is_archived:
+        raise HTTPException(409, "Restore the case first.")
+    member = logsbee_client.get_member_summary(access_token, user_id)
+    if not member or member.get("account_id") != str(case.account_id) or member.get("id") != str(user_id):
+        raise HTTPException(404, "Lawyer not found in your organization.")
+    if member.get("can_view_clients") is not True or member.get("can_view_cases") is not True:
+        raise HTTPException(422, "Lawyer requires clients.view and cases.view permissions.")
+    if not db.query(CaseAssignment).filter_by(account_id=case.account_id, case_id=case.id, user_id=user_id).first():
+        db.add(CaseAssignment(account_id=case.account_id, client_id=case.client_id, case_id=case.id,
+                              user_id=user_id, assigned_by=uuid.UUID(user.id)))
+    ClientService.commit(db)
+    return Response(status_code=204)
+
+
+@router.delete("/cases/{case_id}/assignments/{user_id}", status_code=204)
+def remove_lawyer(case_id: uuid.UUID, user_id: uuid.UUID,
+                  db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.models.client import CaseAssignment
+    from app.services.client_service import ClientService
+    from fastapi import Response
+    case, _ = CaseService.get_visible(db, user, case_id, "clients.assign", lock=True)
+    db.query(CaseAssignment).filter_by(account_id=case.account_id, case_id=case.id, user_id=user_id).delete()
+    ClientService.commit(db)
+    return Response(status_code=204)

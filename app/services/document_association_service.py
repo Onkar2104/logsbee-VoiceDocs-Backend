@@ -1,7 +1,8 @@
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import or_, exists
+from app.models.client import CaseAssignment
 
 from app.models.document import Document, DocumentShare
 from app.services.client_service import ClientService
@@ -86,6 +87,10 @@ class DocumentAssociationService:
         if case_id is not None:
             query = query.filter(Document.case_id == case_id)
         if not admin:
+            if "cases.view" not in user.permission_codes:
+                query = query.filter(Document.case_id.is_(None))
+            else:
+                query = query.filter(or_(Document.case_id.is_(None), exists().where(CaseAssignment.account_id == Document.account_id, CaseAssignment.client_id == Document.client_id, CaseAssignment.case_id == Document.case_id, CaseAssignment.user_id == user_id)))
             query = query.filter(or_(
                 Document.owner_user_id == user_id,
                 db.query(DocumentShare.id).filter(

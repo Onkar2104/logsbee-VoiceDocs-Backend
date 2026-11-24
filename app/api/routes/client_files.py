@@ -6,6 +6,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.orm import Session
+from sqlalchemy import or_, exists
+from app.models.client import CaseAssignment
 from app.api.dependencies.current_user import get_current_user
 from app.db.session import get_db
 from app.core.config import settings
@@ -37,10 +39,12 @@ def query(db, client):
     return db.query(ClientFile).filter(ClientFile.account_id == client.account_id, ClientFile.client_id == client.id)
 
 def visible_query(db, user, client):
-    _, _, admin = ClientService.require_permission(user, "client_files.view")
+    _, user_id, admin = ClientService.require_permission(user, "client_files.view")
     q = query(db, client)
     if not admin and "cases.view" not in user.permission_codes:
         q = q.filter(ClientFile.case_id.is_(None))
+    elif not admin:
+        q = q.filter(or_(ClientFile.case_id.is_(None), exists().where(CaseAssignment.account_id == ClientFile.account_id, CaseAssignment.client_id == ClientFile.client_id, CaseAssignment.case_id == ClientFile.case_id, CaseAssignment.user_id == user_id)))
     return q
 
 def get_item(db, user, client_id, file_id, permission, lock=False):
