@@ -139,3 +139,23 @@ def activity(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100
                        "action": r.action, "details": r.details, "created_at": r.created_at} for r in rows],
             "pagination": {"page": page, "page_size": page_size, "total_records": total,
                            "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+
+
+@router.get("/{employee_id}/deletion-readiness")
+def deletion_readiness(employee_id: uuid.UUID, db: Session = Depends(get_db),
+                       user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    """Advisory preflight only; never authorizes a deletion transaction."""
+    account, actor = scope(user)
+    target = employee(token, account, employee_id)
+    workload = counts(db, account, employee_id)
+    blockers = []
+    if employee_id == actor or str(target.get("role_name") or "").strip().lower() in {"admin", "super admin"}:
+        blockers.append("administrator_protected")
+    if target.get("is_deleted") is not False:
+        blockers.append("employee_deleted_or_status_unknown")
+    if target.get("is_active") is not False:
+        blockers.append("deactivation_required")
+    if workload["assigned_clients"] or workload["assigned_cases"]:
+        blockers.append("reassignment_required")
+    return {"workload": workload, "prerequisites_met": not blockers,
+            "deletion_enabled": False, "blockers": blockers + ["atomic_deletion_guard_pending"]}
