@@ -1,5 +1,5 @@
 from sqlalchemy import exists, or_
-from app.models.client import Client, ClientAssignment
+from app.models.client import Client, ClientAssignment, CaseAssignment
 
 
 class ClientRepository:
@@ -7,11 +7,11 @@ class ClientRepository:
     def scoped_query(db, account_id, user_id, is_admin):
         query = db.query(Client).filter(Client.account_id == account_id)
         if not is_admin:
-            query = query.filter(exists().where(
+            query = query.filter(or_(exists().where(
                 ClientAssignment.account_id == account_id,
                 ClientAssignment.client_id == Client.id,
                 ClientAssignment.user_id == user_id,
-            ))
+            ), exists().where(CaseAssignment.account_id == account_id, CaseAssignment.client_id == Client.id, CaseAssignment.user_id == user_id)))
         return query
 
     @classmethod

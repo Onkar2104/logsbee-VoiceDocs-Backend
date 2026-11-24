@@ -1,15 +1,28 @@
 import uuid
 from typing import Literal
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.dependencies.current_user import get_current_user
+from app.api.dependencies.current_user import get_current_user, get_access_token
 from app.db.session import get_db
 from app.schemas.case import CaseCreate, CaseUpdate, CaseResponse, CaseListResponse, CaseStatus
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.case_service import CaseService
 
 router = APIRouter(tags=["Cases"])
+
+@router.get("/cases", response_model=CaseListResponse)
+def all_cases(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+              search: str | None = Query(None, max_length=255), status: CaseStatus | None = None,
+              archived: Literal["active", "archived", "all"] = "active",
+              db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.client_service import ClientService
+    from app.repositories.case_repository import CaseRepository
+    account_id, user_id, admin = ClientService.require_permission(user, "cases.view")
+    items, total = CaseRepository.list(db, None, page, page_size, search, status, archived, None if admin else user_id, account_id)
+    return {"items": items, "pagination": {"page": page, "page_size": page_size, "total_records": total,
+        "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+
 
 
 @router.post("/clients/{client_id}/cases", response_model=CaseResponse, status_code=201)

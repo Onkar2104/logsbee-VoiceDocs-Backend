@@ -1,5 +1,5 @@
-from sqlalchemy import or_
-from app.models.client import ClientCase
+from sqlalchemy import or_, exists
+from app.models.client import ClientCase, CaseAssignment
 
 
 class CaseRepository:
@@ -10,11 +10,14 @@ class CaseRepository:
         ).one_or_none()
 
     @staticmethod
-    def list(db, client, page, page_size, search, status, archived):
+    def list(db, client, page, page_size, search, status, archived, user_id=None, account_id=None):
         query = db.query(ClientCase).filter(
-            ClientCase.account_id == client.account_id,
-            ClientCase.client_id == client.id,
+            ClientCase.account_id == (client.account_id if client else account_id),
         )
+        if client:
+            query = query.filter(ClientCase.client_id == client.id)
+        if user_id is not None:
+            query = query.filter(exists().where(CaseAssignment.account_id == ClientCase.account_id, CaseAssignment.case_id == ClientCase.id, CaseAssignment.user_id == user_id))
         if archived != "all":
             query = query.filter(ClientCase.is_archived.is_(archived == "archived"))
         if status:
