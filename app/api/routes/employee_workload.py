@@ -192,3 +192,27 @@ def prepare_deletion(employee_id: uuid.UUID, db: Session = Depends(get_db),
     return {"assignments_blocked": True, "workload": workload,
             "reassignment_required": bool(workload["assigned_clients"] or workload["assigned_cases"]),
             "deletion_enabled": False}
+
+
+@router.get("/{employee_id}/deletion-authorization")
+def deletion_authorization(employee_id: uuid.UUID, db: Session = Depends(get_db),
+                           user=Depends(get_current_user), token: str = Depends(get_access_token)):
+    """Read-only authorization evidence. Never releases the durable guard."""
+    account, actor = scope(user)
+    target = employee(token, account, employee_id)
+    if employee_id == actor or str(target.get("role_name") or "").strip().lower() in {"admin", "super admin"}:
+        raise HTTPException(403, "Administrator accounts are protected.")
+    if target.get("is_active") is not False or target.get("is_deleted") is not False:
+        raise HTTPException(409, "Employee must be inactive and not deleted.")
+    blocked = db.execute(text("""
+        SELECT blocked FROM employee_assignment_guards
+        WHERE account_id = :account AND user_id = :employee FOR UPDATE
+    """), {"account": account, "employee": employee_id}).scalar_one_or_none()
+    if blocked is not True:
+        raise HTTPException(409, "Prepare deletion first.")
+    workload = counts(db, account, employee_id)
+    if workload["assigned_clients"] or workload["assigned_cases"]:
+        raise HTTPException(409, "Reassign all clients and cases first.")
+    return {"account_id": str(account), "employee_id": str(employee_id),
+            "actor_id": str(actor), "assignments_blocked": True,
+            "assigned_clients": 0, "assigned_cases": 0}
