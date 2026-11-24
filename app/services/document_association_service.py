@@ -19,7 +19,7 @@ class DocumentAssociationService:
         if client.is_archived:
             raise HTTPException(409, "Cannot link documents to an archived client.")
         if case_id is not None:
-            case, _ = CaseService.get_visible(db, user, case_id, "cases.view")
+            case, _ = CaseService.get_visible(db, user, case_id, "cases.view", lock=lock)
             if case.client_id != client.id:
                 raise HTTPException(422, "Case does not belong to the selected client.")
             if case.is_archived:
