@@ -65,6 +65,7 @@ class ClientCase(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     case_title: Mapped[str] = mapped_column(String(255), nullable=False)
     case_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    legal_category: Mapped[str | None] = mapped_column(String(100), nullable=True)
     case_type: Mapped[str] = mapped_column(String(100), nullable=False)
     court_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -30,6 +30,7 @@ class CaseFields(BaseModel):
 
 
 class CaseCreate(CaseFields):
+    legal_category: str | None = Field(default=None, max_length=100)
     case_title: str = Field(min_length=1, max_length=255)
     case_type: str = Field(min_length=1, max_length=100)
     case_number: str | None = Field(default=None, max_length=100)
@@ -46,6 +47,7 @@ class CaseCreate(CaseFields):
 
 
 class CaseUpdate(CaseFields):
+    legal_category: str | None = Field(default=None, max_length=100)
     case_title: str | None = Field(default=None, min_length=1, max_length=255)
     case_type: str | None = Field(default=None, min_length=1, max_length=100)
     case_number: str | None = Field(default=None, max_length=100)
@@ -57,6 +59,7 @@ class CaseUpdate(CaseFields):
 
 
 class CaseResponse(BaseModel):
+    legal_category: str | None = None
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     account_id: uuid.UUID
