@@ -688,7 +688,6 @@ class DocumentFormattingService:
                 "into the relevant document fields. If a value is bracketed as a placeholder, retain it as a clearly marked placeholder. "
                 "Never infer or complete any part of an address, date, PIN code, or confirmation beyond the supplied value."
             )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
         payload = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "contents": [{"role": "user", "parts": [{"text": "Format this transcript:\n\n" + user_source}]}],
@@ -721,9 +720,7 @@ class DocumentFormattingService:
             transient_statuses = {500, 502, 503, 504}
             fallback_models = ("gemini-3.6-flash", "gemini-3.5-flash-lite")
             response = None
-            response_model = GEMINI_MODEL
             last_transient_response = None
-            last_timeout_error = None
 
             model_attempts = [(GEMINI_MODEL, primary_timeout, 2)]
             model_attempts.extend(
@@ -750,8 +747,7 @@ class DocumentFormattingService:
                             json=payload,
                             timeout=request_timeout,
                         )
-                    except httpx.TimeoutException as exc:
-                        last_timeout_error = exc
+                    except httpx.TimeoutException:
                         elapsed_ms = int((time.monotonic() - started_at) * 1000)
                         logger.warning(
                             "Gemini request timed out (model=%s, attempt=%s, elapsed_ms=%s)",
@@ -791,27 +787,21 @@ class DocumentFormattingService:
                         continue
 
                     response = candidate_response
-                    response_model = model
                     break
 
                 if response is not None:
                     break
 
             if response is None:
-                # A final provider 5xx is more actionable than a preceding timeout.
+                # Preserve provider unavailability even if subsequent requests time out.
                 if last_transient_response is not None:
                     raise HTTPException(
                         status_code=503,
-                        detail="Gemini is temporarily overloaded. Please try again in a moment.",
-                    )
-                if last_timeout_error is not None:
-                    raise HTTPException(
-                        status_code=503,
-                        detail="Gemini did not respond in time. Please try again in a moment.",
+                        detail="Document formatting is temporarily overloaded. Please try again in a moment.",
                     )
                 raise HTTPException(
                     status_code=503,
-                    detail="Document formatting is temporarily unavailable. Please try again.",
+                    detail="Document formatting did not respond in time. Please try again in a moment.",
                 )
 
             response.raise_for_status()
@@ -830,7 +820,7 @@ class DocumentFormattingService:
                 status_code,
             )
             if status_code == 503:
-                raise HTTPException(status_code=503, detail="Gemini is temporarily overloaded. Please try again in a moment.") from exc
+                raise HTTPException(status_code=503, detail="Document formatting is temporarily overloaded. Please try again in a moment.") from exc
             raise HTTPException(status_code=502, detail="Document formatting is temporarily unavailable. Please try again.") from exc
         try:
             structured = cls._validate_result(
@@ -875,10 +865,10 @@ class DocumentFormattingService:
                     )
                 )
                 retry_response = httpx.post(
-                    url,
+                    model_url,
                     headers=headers,
                     json=retry_payload,
-                    timeout=timeout,
+                    timeout=request_timeout,
                 )
                 retry_response.raise_for_status()
                 retry_data = retry_response.json()
