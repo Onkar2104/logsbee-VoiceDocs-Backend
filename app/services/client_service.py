@@ -16,7 +16,7 @@ class ClientService:
             raise HTTPException(403, "Active organization membership is required.")
         admin = bool(user.role and user.role.is_system_role and user.role.name.strip().lower() == "admin")
         if not admin and permission not in user.permission_codes:
-            raise HTTPException(403, "Permission denied.")
+            raise HTTPException(403, f"Permission denied. Required permission: {permission}")
         return uuid.UUID(user.account_id), uuid.UUID(user.id), admin
 
     @classmethod
