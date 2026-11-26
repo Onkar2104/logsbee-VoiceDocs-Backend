@@ -8,6 +8,8 @@ from app.models.client import Client, ClientCase
 from app.models.payment import FeeAgreement, PaymentInstallment, PaymentTransaction, PaymentAllocation
 from app.services.payment_access_service import PaymentAccessService
 
+from app.services.payment_schedule_service import PaymentScheduleService
+
 ZERO = Decimal("0.00")
 
 class PaymentService:
@@ -30,14 +32,11 @@ class PaymentService:
                 raise HTTPException(404, "Case not found.")
             if case.is_archived:
                 raise HTTPException(409, "Case is archived.")
-        if data.payment_schedule == "once" and data.first_due_date is None:
-            raise HTTPException(422, "A due date is required.")
-        fee = FeeAgreement(account_id=account_id, created_by=actor, **data.model_dump())
+        rows = PaymentScheduleService.initial_rows(data)
+        fee = FeeAgreement(account_id=account_id, created_by=actor, **data.model_dump(exclude={"custom_installments"}))
         db.add(fee)
         db.flush()
-        if data.payment_schedule == "once" and fee.agreed_amount > ZERO:
-            db.add(PaymentInstallment(account_id=account_id, client_id=client.id, fee_agreement_id=fee.id,
-                amount=fee.agreed_amount, due_date=fee.first_due_date, trigger_type="once", event_key="once"))
+        PaymentScheduleService.add_initial(db, fee, rows)
         db.commit()
         db.refresh(fee)
         return fee
