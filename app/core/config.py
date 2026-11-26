@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     document_ai_fallback_timeout_seconds: float = 60.0
 
     payment_email_enabled: bool = False
+    payment_reminder_worker_enabled: bool = False
     payment_reminder_email_enabled: bool = False
     payment_reminder_whatsapp_enabled: bool = False
     whatsapp_access_token: str = ""

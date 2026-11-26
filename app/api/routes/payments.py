@@ -202,6 +202,9 @@ def organization_expenses(page: int = Query(1, ge=1), db: Session = Depends(get_
 
 def due_report(db, user, page, overdue, days=30, *, all_rows=False):
     account_id, _ = PaymentAccessService.require_admin(user, "payments.reports.view")
+    return due_report_for_account(db,account_id,page,overdue,days,all_rows=all_rows)
+
+def due_report_for_account(db, account_id, page, overdue, days=30, *, all_rows=False):
     today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
     paid = db.query(PaymentAllocation.fee_agreement_id, func.sum(PaymentAllocation.amount)).filter(
