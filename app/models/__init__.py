@@ -25,3 +25,5 @@ from app.models.payment_receipt import PaymentReceipt
 from app.models.receipt_email import ReceiptEmailAttempt
 
 from app.models.payment_notification import PaymentNotification
+
+from app.models.payment_reminder_settings import PaymentReminderSettings

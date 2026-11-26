@@ -348,12 +348,17 @@ def notification_scope(db,user):
 def refresh_notifications(db: Session = Depends(get_db), user=Depends(get_current_user)):
     account_id, actor, q = notification_scope(db,user)
     today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
-    rows = due_report(db,user,1,False,7,all_rows=True) + due_report(db,user,1,True,all_rows=True)
+    prefs = reminder_preferences(db,account_id)
+    if not prefs["dashboard_enabled"]:
+        return {"created":0,"unread":q.filter(PaymentNotification.read_at.is_(None)).count()}
+    offsets = prefs["day_offsets"]
+    rows = due_report(db,user,1,False,max([0]+[-n for n in offsets if n<0]),all_rows=True) + due_report(db,user,1,True,all_rows=True)
+    rows = [row for row in rows if (today-row["due_date"]).days in offsets]
     count = 0
     for row in rows:
         delta = (row["due_date"]-today).days
         stage = "overdue" if delta < 0 else "today" if delta == 0 else "upcoming"
-        key = f'{row["kind"]}:{row["id"]}:{row["due_date"]}:{stage}'
+        key = f'{row["kind"]}:{row["id"]}:{row["due_date"]}:{stage}:{-delta}'
         payload = {**row,"id":str(row["id"]),"client_id":str(row["client_id"]),"case_id":str(row["case_id"]) if row["case_id"] else None,"due_date":row["due_date"].isoformat(),"stage":stage}
         result = db.execute(pg_insert(PaymentNotification).values(id=uuid4(),account_id=account_id,user_id=actor,event_key=key,due_date=row["due_date"],payload=payload,created_at=datetime.now(timezone.utc)).on_conflict_do_nothing(index_elements=["account_id","user_id","event_key"]))
         count += result.rowcount
@@ -385,3 +390,44 @@ def read_payment_notification(notification_id: UUID, db: Session = Depends(get_d
         row.read_at = datetime.now(timezone.utc)
         db.commit()
     return {"id":notification_id,"read":True}
+
+
+from pydantic import Field, field_validator
+from app.models.payment_reminder_settings import PaymentReminderSettings
+
+class ReminderSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dashboard_enabled: bool = True
+    email_enabled: bool = False
+    whatsapp_enabled: bool = False
+    day_offsets: list[int] = Field(default_factory=lambda: [-7,-3,0,1,7], min_length=1,max_length=30)
+    send_time: str = Field(default="10:00",pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @field_validator("day_offsets")
+    @classmethod
+    def validate_offsets(cls, values):
+        if any(n < -365 or n > 365 for n in values) or len(set(values)) != len(values):
+            raise ValueError("Offsets must be unique and between -365 and 365.")
+        return sorted(values)
+
+def reminder_preferences(db,account_id):
+    row = db.get(PaymentReminderSettings,account_id)
+    if row is None:
+        return ReminderSettingsRequest().model_dump()
+    return {key:getattr(row,key) for key in ReminderSettingsRequest.model_fields}
+
+@router.get("/payments/settings")
+def get_reminder_settings(db: Session = Depends(get_db),user=Depends(get_current_user)):
+    account_id,_ = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata","external_delivery_ready":False}
+
+@router.put("/payments/settings")
+def update_reminder_settings(data: ReminderSettingsRequest,db: Session = Depends(get_db),user=Depends(get_current_user)):
+    account_id,actor = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    values = data.model_dump()
+    if values["email_enabled"] or values["whatsapp_enabled"]:
+        raise HTTPException(409,"External reminders are not ready. Consent and delivery setup are required.")
+    values.update(updated_by=actor,updated_at=datetime.now(timezone.utc))
+    db.execute(pg_insert(PaymentReminderSettings).values(account_id=account_id,**values).on_conflict_do_update(index_elements=["account_id"],set_=values))
+    db.commit()
+    return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata","external_delivery_ready":False}
