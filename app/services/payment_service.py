@@ -175,11 +175,17 @@ class PaymentService:
         fee = db.query(FeeAgreement).filter_by(account_id=account_id, id=data.fee_agreement_id).one_or_none()
         if fee is None:
             raise HTTPException(404, "Fee not found.")
-        cls.lock_client(db, account_id, fee.client_id)
+        client = cls.lock_client(db, account_id, fee.client_id)
         db.refresh(fee)
-        # Restrict to flexible agreements until schedule amendment rules exist.
-        if fee.payment_schedule != "flexible":
-            raise HTTPException(409, "Only flexible agreements can be adjusted currently.")
+        db.refresh(client)
+        if client.is_archived:
+            raise HTTPException(409, "Restore archived client first.")
+        if fee.case_id:
+            case = db.query(ClientCase).filter_by(account_id=account_id,client_id=fee.client_id,id=fee.case_id).one()
+            if case.is_archived:
+                raise HTTPException(409, "Restore archived case first.")
+        if fee.payment_schedule not in ("flexible","once"):
+            raise HTTPException(409, "This schedule requires a dedicated amendment workflow.")
         if db.query(PaymentAdjustment).filter_by(account_id=account_id, request_key=data.request_key).first():
             raise HTTPException(409, "Adjustment already recorded.")
         adjusted = db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter_by(account_id=account_id, client_id=fee.client_id, fee_agreement_id=fee.id).scalar()
@@ -188,6 +194,19 @@ class PaymentService:
         new_total = fee.agreed_amount + adjusted + data.amount
         if new_total < paid or new_total > Decimal("999999999999.99"):
             raise HTTPException(422, "Adjusted fee is outside permitted balance.")
+        previous_total = fee.agreed_amount + adjusted
+        if fee.payment_schedule == "once":
+            installment = db.query(PaymentInstallment).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id,event_key="base").one_or_none()
+            if new_total == ZERO:
+                raise HTTPException(422, "Full waiver of a dated agreement requires a schedule cancellation workflow.")
+            if installment is None:
+                if previous_total != ZERO or fee.first_due_date is None:
+                    raise HTTPException(409, "Existing schedule is inconsistent.")
+                PaymentScheduleService.add_initial(db,fee,[(new_total,fee.first_due_date,"once","base")])
+            else:
+                if installment.amount != previous_total:
+                    raise HTTPException(409, "Existing schedule is inconsistent.")
+                installment.amount = new_total
         row = PaymentAdjustment(account_id=account_id, client_id=fee.client_id, actor_id=actor, **data.model_dump())
         db.add(row)
         try:
@@ -196,7 +215,7 @@ class PaymentService:
             db.rollback()
             raise HTTPException(409, "Adjustment conflicts with an existing record.") from exc
         db.refresh(row)
-        return {"id":row.id,"adjusted_total":str(new_total)}
+        return {"id":row.id,"previous_total":str(previous_total),"adjusted_total":str(new_total),"outstanding":str(new_total-paid)}
 
     @classmethod
     def create_initial(cls, db, user, client_id, case_id, details):
