@@ -292,7 +292,7 @@ def download_receipt(receipt_id: UUID, db: Session = Depends(get_db), user=Depen
 
 from pydantic import BaseModel, ConfigDict, EmailStr
 from app.models.receipt_email import ReceiptEmailAttempt
-from app.services.payment_email import send_receipt_email
+from app.services.payment_email import send_receipt_email, receipt_email_ready
 from app.core.config import settings
 
 class ReceiptSendRequest(BaseModel):
@@ -310,7 +310,7 @@ def receipt_email_history(receipt_id: UUID, page: int = Query(1,ge=1), db: Sessi
     client = db.query(Client).filter_by(account_id=receipt.account_id,id=receipt.client_id).one()
     q = db.query(ReceiptEmailAttempt).filter_by(account_id=receipt.account_id,receipt_id=receipt.id)
     total = q.count()
-    return {"recipient":client.email,"enabled":settings.payment_email_enabled,
+    return {"recipient":client.email,"enabled":receipt_email_ready(),
         "items":[email_attempt_result(x) for x in q.order_by(ReceiptEmailAttempt.created_at.desc(),ReceiptEmailAttempt.id.desc()).offset((page-1)*10).limit(10).all()],
         "pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
 
@@ -324,7 +324,7 @@ def send_receipt(receipt_id: UUID, data: ReceiptSendRequest, db: Session = Depen
         if existing.receipt_id != receipt.id or existing.recipient != str(data.recipient):
             raise HTTPException(409,"Request key already used.")
         return email_attempt_result(existing)
-    if not settings.payment_email_enabled or not all((settings.mailjet_apikey_public,settings.mailjet_apikey_private,settings.mailjet_sender_email)):
+    if not receipt_email_ready():
         raise HTTPException(503,"Payment email is disabled or not configured.")
     if not client.email or client.email.strip() != str(data.recipient):
         raise HTTPException(409,"Confirm the current registered client email address.")
