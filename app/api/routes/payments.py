@@ -271,3 +271,64 @@ def download_receipt(receipt_id: UUID, db: Session = Depends(get_db), user=Depen
     tx = db.query(PaymentTransaction).filter_by(account_id=row.account_id,client_id=row.client_id,id=row.transaction_id).one()
     return Response(content=render_receipt(row,tx.reversed_at),media_type="application/pdf",
         headers={"Content-Disposition":f'attachment; filename="{row.receipt_number}.pdf"', "Cache-Control":"private, no-store"})
+
+
+from pydantic import BaseModel, ConfigDict, EmailStr
+from app.models.receipt_email import ReceiptEmailAttempt
+from app.services.payment_email import send_receipt_email
+from app.core.config import settings
+
+class ReceiptSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recipient: EmailStr
+    request_key: UUID
+    confirm_resend: bool = False
+
+def email_attempt_result(row):
+    return {"id":row.id,"recipient":row.recipient,"status":row.status,"created_at":row.created_at}
+
+@router.get("/payments/receipts/{receipt_id}/email-history")
+def receipt_email_history(receipt_id: UUID, page: int = Query(1,ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    receipt = PaymentReceiptService.get(db,user,receipt_id)
+    client = db.query(Client).filter_by(account_id=receipt.account_id,id=receipt.client_id).one()
+    q = db.query(ReceiptEmailAttempt).filter_by(account_id=receipt.account_id,receipt_id=receipt.id)
+    total = q.count()
+    return {"recipient":client.email,"enabled":settings.payment_email_enabled,
+        "items":[email_attempt_result(x) for x in q.order_by(ReceiptEmailAttempt.created_at.desc(),ReceiptEmailAttempt.id.desc()).offset((page-1)*10).limit(10).all()],
+        "pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
+
+@router.post("/payments/receipts/{receipt_id}/send")
+def send_receipt(receipt_id: UUID, data: ReceiptSendRequest, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account_id,actor = PaymentAccessService.require_admin(user,"payments.receipts.send")
+    receipt = PaymentReceiptService.get(db,user,receipt_id)
+    client = db.query(Client).filter_by(account_id=account_id,id=receipt.client_id).with_for_update().one()
+    existing = db.query(ReceiptEmailAttempt).filter_by(account_id=account_id,request_key=data.request_key).one_or_none()
+    if existing:
+        if existing.receipt_id != receipt.id or existing.recipient != str(data.recipient):
+            raise HTTPException(409,"Request key already used.")
+        return email_attempt_result(existing)
+    if not settings.payment_email_enabled or not all((settings.mailjet_apikey_public,settings.mailjet_apikey_private,settings.mailjet_sender_email)):
+        raise HTTPException(503,"Payment email is disabled or not configured.")
+    if not client.email or client.email.strip() != str(data.recipient):
+        raise HTTPException(409,"Confirm the current registered client email address.")
+    tx = db.query(PaymentTransaction).filter_by(account_id=account_id,client_id=client.id,id=receipt.transaction_id).one()
+    if tx.reversed_at:
+        raise HTTPException(409,"Cannot email a reversed payment receipt.")
+    previous = db.query(ReceiptEmailAttempt).filter_by(account_id=account_id,receipt_id=receipt.id).order_by(ReceiptEmailAttempt.created_at.desc()).first()
+    if previous and previous.status == "pending":
+        raise HTTPException(409,"A delivery is pending; administrator review required.")
+    if previous and not data.confirm_resend:
+        raise HTTPException(409,"Confirm resend; previous delivery may have succeeded.")
+    pdf = render_receipt(receipt)
+    row = ReceiptEmailAttempt(account_id=account_id,receipt_id=receipt.id,actor_id=actor,request_key=data.request_key,recipient=str(data.recipient),status="pending")
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    try:
+        send_receipt_email(row.recipient,receipt.receipt_number,pdf)
+        row.status = "accepted"
+    except Exception:
+        row.status = "uncertain"
+    db.commit()
+    db.refresh(row)
+    return email_attempt_result(row)

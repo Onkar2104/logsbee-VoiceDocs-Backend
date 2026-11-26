@@ -14,6 +14,7 @@ class PaymentReceipt(Base):
     created_at = created()
     __table_args__ = (
         ForeignKeyConstraint(["account_id","client_id","transaction_id"], ["payment_transactions.account_id","payment_transactions.client_id","payment_transactions.id"], ondelete="RESTRICT"),
+        UniqueConstraint("account_id","id",name="uq_receipt_account_id"),
         UniqueConstraint("account_id","transaction_id"),
         UniqueConstraint("account_id","receipt_number"),
     )

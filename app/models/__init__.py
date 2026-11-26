@@ -21,3 +21,5 @@ from app.models.payment_credit import PaymentCreditEvent
 from app.models.payment_adjustment import PaymentAdjustment
 
 from app.models.payment_receipt import PaymentReceipt
+
+from app.models.receipt_email import ReceiptEmailAttempt
