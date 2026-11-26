@@ -23,3 +23,5 @@ from app.models.payment_adjustment import PaymentAdjustment
 from app.models.payment_receipt import PaymentReceipt
 
 from app.models.receipt_email import ReceiptEmailAttempt
+
+from app.models.payment_notification import PaymentNotification

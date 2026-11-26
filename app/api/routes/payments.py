@@ -200,7 +200,7 @@ def organization_expenses(page: int = Query(1, ge=1), db: Session = Depends(get_
     return expense_list(db,user,page)
 
 
-def due_report(db, user, page, overdue, days=30):
+def due_report(db, user, page, overdue, days=30, *, all_rows=False):
     account_id, _ = PaymentAccessService.require_admin(user, "payments.reports.view")
     today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
     active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
@@ -237,6 +237,8 @@ def due_report(db, user, page, overdue, days=30):
                 title=expense.category, kind="expense", due_date=expense.due_date,
                 amount=str(expense.amount), paid=str(applied), outstanding=str(expense.amount-applied)))
     rows.sort(key=lambda row: (row["due_date"], str(row["id"])))
+    if all_rows:
+        return rows
     total = len(rows)
     return {"as_of":today,"currency":"INR","total_outstanding":str(sum((Decimal(row["outstanding"]) for row in rows), Decimal("0"))),
             "items":rows[(page-1)*10:page*10],"pagination":{"page":page,"page_size":10,"total_records":total,"total_pages":(total+9)//10,"has_next":page*10<total,"has_previous":page>1}}
@@ -332,3 +334,54 @@ def send_receipt(receipt_id: UUID, data: ReceiptSendRequest, db: Session = Depen
     db.commit()
     db.refresh(row)
     return email_attempt_result(row)
+
+
+from app.models.payment_notification import PaymentNotification
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from uuid import uuid4
+
+def notification_scope(db,user):
+    account_id, actor = PaymentAccessService.require_admin(user,"payments.reports.view")
+    return account_id, actor, db.query(PaymentNotification).filter_by(account_id=account_id,user_id=actor)
+
+@router.post("/payments/notifications/refresh")
+def refresh_notifications(db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account_id, actor, q = notification_scope(db,user)
+    today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
+    rows = due_report(db,user,1,False,7,all_rows=True) + due_report(db,user,1,True,all_rows=True)
+    count = 0
+    for row in rows:
+        delta = (row["due_date"]-today).days
+        stage = "overdue" if delta < 0 else "today" if delta == 0 else "upcoming"
+        key = f'{row["kind"]}:{row["id"]}:{row["due_date"]}:{stage}'
+        payload = {**row,"id":str(row["id"]),"client_id":str(row["client_id"]),"case_id":str(row["case_id"]) if row["case_id"] else None,"due_date":row["due_date"].isoformat(),"stage":stage}
+        result = db.execute(pg_insert(PaymentNotification).values(id=uuid4(),account_id=account_id,user_id=actor,event_key=key,due_date=row["due_date"],payload=payload,created_at=datetime.now(timezone.utc)).on_conflict_do_nothing(index_elements=["account_id","user_id","event_key"]))
+        count += result.rowcount
+    db.commit()
+    return {"created":count,"unread":q.filter(PaymentNotification.read_at.is_(None)).count()}
+
+@router.get("/payments/notifications")
+def list_payment_notifications(page: int = Query(1,ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    _,_,q = notification_scope(db,user)
+    total = q.count()
+    unread = q.filter(PaymentNotification.read_at.is_(None)).count()
+    rows = q.order_by(PaymentNotification.created_at.desc(),PaymentNotification.id.desc()).offset((page-1)*10).limit(10).all()
+    return {"items":[{"id":x.id,"payload":x.payload,"created_at":x.created_at,"read_at":x.read_at} for x in rows],"unread":unread,"pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
+
+@router.patch("/payments/notifications/read-all")
+def read_all_payment_notifications(db: Session = Depends(get_db), user=Depends(get_current_user)):
+    _,_,q = notification_scope(db,user)
+    count = q.filter(PaymentNotification.read_at.is_(None)).update({PaymentNotification.read_at:datetime.now(timezone.utc)},synchronize_session=False)
+    db.commit()
+    return {"updated":count}
+
+@router.patch("/payments/notifications/{notification_id}/read")
+def read_payment_notification(notification_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    _,_,q = notification_scope(db,user)
+    row = q.filter_by(id=notification_id).one_or_none()
+    if row is None:
+        raise HTTPException(404,"Notification not found.")
+    if row.read_at is None:
+        row.read_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"id":notification_id,"read":True}
