@@ -248,3 +248,16 @@ def upcoming_payments(page: int = Query(1, ge=1), days: int = Query(30, ge=0, le
 @router.get("/payments/overdue")
 def overdue_payments(page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
     return due_report(db,user,page,True)
+
+from app.services.payment_receipt_service import PaymentReceiptService
+
+@router.post("/payments/transactions/{transaction_id}/receipt")
+def issue_receipt(transaction_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    row = PaymentReceiptService.issue(db,user,transaction_id)
+    return {"id":row.id,"receipt_number":row.receipt_number,"issued_at":row.created_at}
+
+@router.get("/payments/receipts/{receipt_id}")
+def get_receipt(receipt_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    row = PaymentReceiptService.get(db,user,receipt_id)
+    tx = db.query(PaymentTransaction).filter_by(account_id=row.account_id,client_id=row.client_id,id=row.transaction_id).one()
+    return {"id":row.id,"receipt_number":row.receipt_number,"snapshot":row.snapshot,"reversed_at":tx.reversed_at}

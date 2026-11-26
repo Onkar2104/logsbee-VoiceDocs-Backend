@@ -19,3 +19,5 @@ from app.models.payment import FeeAgreement, CaseHearing, PaymentInstallment, Cl
 from app.models.payment_credit import PaymentCreditEvent
 
 from app.models.payment_adjustment import PaymentAdjustment
+
+from app.models.payment_receipt import PaymentReceipt
