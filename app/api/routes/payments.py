@@ -416,21 +416,30 @@ def reminder_preferences(db,account_id):
         return ReminderSettingsRequest().model_dump()
     return {key:getattr(row,key) for key in ReminderSettingsRequest.model_fields}
 
+def reminder_readiness():
+    return {"email":reminder_email_ready(),"whatsapp":reminder_whatsapp_ready()}
+
+def reminder_settings_response(db,account_id):
+    ready = reminder_readiness()
+    return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata",
+            "provider_ready":ready,"external_delivery_ready":any(ready.values())}
+
 @router.get("/payments/settings")
 def get_reminder_settings(db: Session = Depends(get_db),user=Depends(get_current_user)):
     account_id,_ = PaymentAccessService.require_admin(user,"payments.reminders.manage")
-    return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata","external_delivery_ready":False}
+    return reminder_settings_response(db,account_id)
 
 @router.put("/payments/settings")
 def update_reminder_settings(data: ReminderSettingsRequest,db: Session = Depends(get_db),user=Depends(get_current_user)):
     account_id,actor = PaymentAccessService.require_admin(user,"payments.reminders.manage")
     values = data.model_dump()
-    if values["email_enabled"] or values["whatsapp_enabled"]:
-        raise HTTPException(409,"External reminders are not ready. Consent and delivery setup are required.")
+    for channel,ready in reminder_readiness().items():
+        if values[channel+"_enabled"] and not ready:
+            raise HTTPException(409,f"{channel} reminder provider is not configured or enabled on the server.")
     values.update(updated_by=actor,updated_at=datetime.now(timezone.utc))
     db.execute(pg_insert(PaymentReminderSettings).values(account_id=account_id,**values).on_conflict_do_update(index_elements=["account_id"],set_=values))
     db.commit()
-    return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata","external_delivery_ready":False}
+    return reminder_settings_response(db,account_id)
 
 
 from typing import Literal
