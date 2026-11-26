@@ -2,7 +2,7 @@
 
 Keep PAYMENT_REMINDER_WORKER_ENABLED=false until integration tests pass.
 Email and WhatsApp have separate server flags and organization settings.
-Use a shared PostgreSQL database containing the identity and VoiceDocs tables.
+Identity is retrieved through the Logsbee User internal API; separate databases are supported. Configure the same dedicated VOICEDOCS_REMINDER_SERVICE_TOKEN (at least 32 characters) in both backend environments. Use HTTPS outside localhost. Never expose the token to the frontend. Keep the identity service running; failed verification prevents delivery.
 Apply reviewed migrations before running the worker.
 
 From the backend root, with its virtual environment active:

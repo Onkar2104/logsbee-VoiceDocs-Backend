@@ -5,8 +5,7 @@ from app.services.reminder_schedule import scheduled_events
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy import text
-from uuid import UUID
+from app.integrations.logsbee.client import logsbee_client
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.client import Client
@@ -23,19 +22,7 @@ CHANNELS = {"email": (reminder_email_ready, send_payment_reminder),
             "whatsapp": (reminder_whatsapp_ready, send_whatsapp_reminder)}
 
 def active_admins(db, account_id=None):
-    # Shared identity database only. Missing tables or failed queries stop delivery.
-    sql = """SELECT a.account_id, u.id FROM accounts a
-        JOIN users u ON u.account_id=a.account_id
-        JOIN user_roles r ON r.id=u.user_role_id
-        WHERE a.is_active=true AND a.is_deleted=false
-        AND u.is_active=true AND u.is_deleted=false AND u.is_email_verified=true
-        AND r.is_system_role=true AND r.is_deleted=false AND lower(r.name)='admin'
-        AND (r.account_id IS NULL OR r.account_id=a.account_id)"""
-    params = {}
-    if account_id is not None:
-        sql += " AND a.account_id=:account_id"
-        params["account_id"] = account_id.hex
-    return [(UUID(str(a)),UUID(str(u))) for a,u in db.execute(text(sql),params)]
+    return [(a, u) for a, u, _ in logsbee_client.get_reminder_admins(account_id)]
 
 def candidates(db, account_id):
     return (due_report_for_account(db,account_id,1,False,365,all_rows=True)
@@ -96,7 +83,12 @@ def process(account_id, candidate, channel):
             stage = "overdue" if row["due_date"]<current.date() else "today" if row["due_date"]==current.date() else "upcoming"
             try:
                 if channel == "email":
-                    organization = db.execute(text("SELECT name FROM accounts WHERE account_id=:account_id AND is_active=true AND is_deleted=false"), {"account_id": account_id.hex}).scalar_one()
+                    identities = logsbee_client.get_reminder_admins(account_id)
+                    if not identities:
+                        attempt.status = "cancelled"
+                        db.commit()
+                        return
+                    organization = identities[0][2]
                     send(attempt.recipient,row["due_date"],row["outstanding"],stage,organization=organization)
                 else:
                     send(attempt.recipient,row["due_date"],row["outstanding"],stage)
@@ -180,8 +172,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="VoiceDocs payment reminder worker")
     parser.add_argument("--dry-run", action="store_true", help="Read-only eligibility check without sending")
     args = parser.parse_args()
-    if args.dry_run:
-        dry_run()
-    else:
-        run_once()
+    try:
+        if args.dry_run:
+            dry_run()
+        else:
+            run_once()
+    except Exception as exc:
+        log.error("Reminder cycle aborted: %s", type(exc).__name__)
+        raise SystemExit(1) from None
     log.info("Reminder cycle finished")

@@ -1,3 +1,4 @@
+from uuid import UUID
 import httpx
 from fastapi import HTTPException, status
 
@@ -91,6 +92,25 @@ class LogsbeeClient:
         except httpx.RequestError:
             raise HTTPException(status_code=503, detail="Logsbee User Management API is unavailable.")
 
+    def get_reminder_admins(self, account_id=None):
+        secret = settings.voicedocs_reminder_service_token
+        if len(secret) < 32:
+            raise RuntimeError("Reminder service token is not configured.")
+        try:
+            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
+                response = client.get(
+                    "/api/internal/voicedocs/reminder-admins",
+                    params={"account_id": str(account_id)} if account_id else {},
+                    headers={"Authorization": "Bearer " + secret},
+                )
+                response.raise_for_status()
+                rows = response.json()["items"]
+                result = [(UUID(row["account_id"]), UUID(row["user_id"]), row["organization"]) for row in rows]
+                if any(not isinstance(n, str) or not n.strip() or (account_id is not None and a != account_id) for a, _, n in result):
+                    raise ValueError("Invalid reminder identity")
+                return result
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            raise RuntimeError("Reminder identity verification failed.") from None
 
 
 logsbee_client = LogsbeeClient()

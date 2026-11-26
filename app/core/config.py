@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     document_ai_timeout_seconds: float = 180.0
     document_ai_fallback_timeout_seconds: float = 60.0
 
+    voicedocs_reminder_service_token: str = ""
     payment_email_enabled: bool = False
     payment_reminder_worker_enabled: bool = False
     payment_reminder_email_enabled: bool = False
