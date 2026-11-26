@@ -101,7 +101,11 @@ def process(account_id, candidate, channel):
         else:
             stage = "overdue" if row["due_date"]<current.date() else "today" if row["due_date"]==current.date() else "upcoming"
             try:
-                send(attempt.recipient,row["due_date"],row["outstanding"],stage)
+                if channel == "email":
+                    organization = db.execute(text("SELECT name FROM accounts WHERE account_id=:account_id AND is_active=true AND is_deleted=false"), {"account_id": account_id.hex}).scalar_one()
+                    send(attempt.recipient,row["due_date"],row["outstanding"],stage,organization=organization)
+                else:
+                    send(attempt.recipient,row["due_date"],row["outstanding"],stage)
                 attempt.status="accepted"
             except Exception:
                 attempt.status="uncertain"

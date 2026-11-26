@@ -568,7 +568,10 @@ def deliver_manual_reminder(data,db,user,channel):
     else:
         stage = "overdue" if row["due_date"]<today else "today" if row["due_date"]==today else "upcoming"
         try:
-            send(attempt.recipient,row["due_date"],row["outstanding"],stage)
+            if channel == "email":
+                send(attempt.recipient,row["due_date"],row["outstanding"],stage,organization=user.account.name)
+            else:
+                send(attempt.recipient,row["due_date"],row["outstanding"],stage)
             attempt.status="accepted"
         except Exception:
             attempt.status="uncertain"

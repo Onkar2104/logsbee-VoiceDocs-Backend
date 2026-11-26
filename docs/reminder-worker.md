@@ -22,3 +22,6 @@ Consent and organization settings must predate the scheduled event.
 Uncertain deliveries are never automatically retried.
 Dashboard notifications currently use exact-day scheduling only.
 Review logs and delivery history; cycle completion does not imply every send succeeded.
+
+## Email configuration
+Set MAILJET_APIKEY_PUBLIC, MAILJET_APIKEY_PRIVATE and MAILJET_SENDER_EMAIL in the backend environment only. Use a sender address verified in Mailjet. The organization name is the display name; the verified sender address stays fixed. Both manual and automatic reminders use the same English HTML and plain-text template. Enable PAYMENT_REMINDER_EMAIL_ENABLED only for controlled tests, then enable Email reminders in organization settings and record actual client consent. PAYMENT_REMINDER_WORKER_ENABLED must remain false until manual delivery and scheduling are verified. Never commit live credentials. PAYMENT_EMAIL_ENABLED is independent and controls receipt emails.

@@ -1,6 +1,7 @@
 import base64
 import httpx
 from app.core.config import settings
+from app.services.payment_reminder_template import build_payment_reminder
 
 def send_receipt_email(recipient, receipt_number, pdf):
     if not settings.payment_email_enabled or not all((settings.mailjet_apikey_public, settings.mailjet_apikey_private, settings.mailjet_sender_email)):
@@ -23,14 +24,14 @@ def send_receipt_email(recipient, receipt_number, pdf):
 def reminder_email_ready():
     return bool(settings.payment_reminder_email_enabled and settings.mailjet_apikey_public and settings.mailjet_apikey_private and settings.mailjet_sender_email)
 
-def send_payment_reminder(recipient, due_date, outstanding, stage):
+def send_payment_reminder(recipient, due_date, outstanding, stage, *, organization):
     if not reminder_email_ready():
         raise RuntimeError("Reminder email is disabled.")
-    subject = {"upcoming":"Upcoming payment reminder","today":"Payment due today","overdue":"Overdue payment reminder"}[stage]
+    message = build_payment_reminder(due_date, outstanding, stage, organization)
     response = httpx.post("https://api.mailjet.com/v3.1/send", auth=(settings.mailjet_apikey_public,settings.mailjet_apikey_private),timeout=15,json={"Messages":[{
-        "From":{"Email":settings.mailjet_sender_email,"Name":"VoiceDocs"},
-        "To":[{"Email":recipient}],"Subject":subject,
-        "TextPart":f"Payment reminder: INR {outstanding} outstanding, due {due_date}. Please contact your legal service provider for details. If you have already paid, please disregard this reminder. To stop reminders, contact your service provider."
+        "From":{"Email":settings.mailjet_sender_email,"Name":message["sender_name"]},
+        "To":[{"Email":recipient}],"Subject":message["subject"],
+        "TextPart":message["text"],"HTMLPart":message["html"]
     }]})
     response.raise_for_status()
     messages = response.json().get("Messages",[])
