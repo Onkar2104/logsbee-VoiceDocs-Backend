@@ -166,3 +166,35 @@ def payment_targets(client_id: UUID, case_id: UUID | None = None, kind: str = Qu
         paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount),0)).filter(PaymentAllocation.account_id == row.account_id, PaymentAllocation.client_id == client_id, target == row.id, PaymentAllocation.transaction_id.in_(active)).scalar()
         items.append({"id":row.id,"case_id":row.case_id,"title":row.title if kind == "fee" else row.category,"schedule":row.payment_schedule if kind == "fee" else None,"amount":str(amount),"paid":str(paid),"outstanding":str(amount-paid)})
     return {"items":items,"pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
+
+from datetime import date, datetime, timedelta, timezone
+from app.models.client import Client
+
+@router.get("/payments/collections")
+def monthly_collections(db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account_id, _ = PaymentAccessService.require_admin(user, "payments.reports.view")
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    items = []
+    for offset in range(11, -1, -1):
+        month = today.year * 12 + today.month - 1 - offset
+        start = date(month // 12, month % 12 + 1, 1)
+        end = date((month+1)//12, (month+1)%12+1, 1)
+        amount = db.query(func.coalesce(func.sum(PaymentTransaction.amount),0)).filter(
+            PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None),
+            PaymentTransaction.payment_date >= start, PaymentTransaction.payment_date < end).scalar()
+        items.append({"month":start.strftime("%Y-%m"),"received":str(amount)})
+    return {"currency":"INR","items":items}
+
+@router.get("/payments/client-balances")
+def client_balances(page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account_id, _ = PaymentAccessService.require_admin(user, "payments.reports.view")
+    q = db.query(Client).filter(Client.account_id == account_id)
+    total = q.count()
+    rows = q.order_by(Client.id).offset((page-1)*10).limit(10).all()
+    return {"items":[{"client_id":row.id,"name":" ".join(filter(None,[row.first_name,row.last_name])),**PaymentSummaryService.summary(db,user,client_id=row.id)} for row in rows],
+            "pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
+
+@router.get("/payments/expenses")
+def organization_expenses(page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    PaymentAccessService.require_admin(user, "payments.reports.view")
+    return expense_list(db,user,page)
