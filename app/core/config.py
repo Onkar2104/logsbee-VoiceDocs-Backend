@@ -20,6 +20,12 @@ class Settings(BaseSettings):
 
     payment_email_enabled: bool = False
     payment_reminder_email_enabled: bool = False
+    payment_reminder_whatsapp_enabled: bool = False
+    whatsapp_access_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_graph_version: str = ""
+    whatsapp_reminder_template: str = ""
+    whatsapp_template_language: str = "en"
     mailjet_apikey_public: str = ""
     mailjet_apikey_private: str = ""
     mailjet_sender_email: str = ""
