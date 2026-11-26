@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     document_ai_timeout_seconds: float = 180.0
     document_ai_fallback_timeout_seconds: float = 60.0
 
+    client_file_encryption_key: str = ""
+
     # Google OAuth
     google_client_id: str
     google_client_secret: str

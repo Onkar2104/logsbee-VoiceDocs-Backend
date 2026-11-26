@@ -13,6 +13,9 @@ class DocumentMetadata(BaseModel):
 
 
 class DocumentCreate(DocumentMetadata):
+    create_case: bool = False
+    client_id: uuid.UUID | None = None
+    case_id: uuid.UUID | None = None
     title: str = Field(min_length=1, max_length=255)
     content: str = ""
 
@@ -68,3 +71,26 @@ class DocumentShareResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentAssociation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: uuid.UUID | None
+    case_id: uuid.UUID | None = None
+
+
+class DocumentAssociationResponse(DocumentAssociation):
+    can_manage: bool = False
+    association_hidden: bool = False
+
+
+class LinkedDocumentResponse(BaseModel):
+    legal_category: str | None = None
+    document_type: str | None = None
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    title: str
+    owner_user_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    backup_status: str

@@ -59,14 +59,41 @@ class DocumentService:
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        from app.services.document_association_service import DocumentAssociationService
+        DocumentAssociationService.validate(db, user, data.client_id, data.case_id)
+        if data.create_case:
+            from app.services.client_service import ClientService
+            if not data.client_id or data.case_id or legal_metadata["formatting_mode"] != "legal":
+                raise HTTPException(422, "New case requires a client and legal document without an existing case.")
+            for permission in ("cases.create", "cases.view"):
+                ClientService.get_visible(db, user, data.client_id, permission)
         remote = None
         if cls._automatic_backup_enabled(db, uuid.UUID(user.id)):
             try:
                 remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
             except HTTPException:
                 remote = None
+        # Drive helpers may commit; revalidate under a parent lock before saving.
+        DocumentAssociationService.validate(db, user, data.client_id, data.case_id, lock=True)
+        case_id = data.case_id
+        if data.create_case:
+            from app.services.client_service import ClientService
+            from app.models.client import ClientCase, CaseAssignment
+            from app.schemas.case import CaseCreate
+            _, user_id, admin = ClientService.require_permission(user, "cases.create")
+            ClientService.get_visible(db, user, data.client_id, "cases.create", lock=True)
+            ClientService.require_permission(user, "cases.view")
+            case_data = CaseCreate(case_title=title, legal_category=legal_metadata["legal_category"], case_type=legal_metadata["document_type"])
+            case = ClientCase(id=uuid.uuid4(), account_id=account_id, client_id=data.client_id, created_by=user_id, **case_data.model_dump())
+            db.add(case)
+            db.flush()
+            if not admin:
+                db.add(CaseAssignment(account_id=account_id, client_id=data.client_id, case_id=case.id, user_id=user_id, assigned_by=user_id))
+            case_id = case.id
         document = Document(
             id=document_id,
+            client_id=data.client_id,
+            case_id=case_id,
             title=title,
             content=data.content,
             **legal_metadata,

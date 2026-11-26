@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 from app.api.dependencies.current_user import get_access_token, get_current_user
 from app.db.session import get_db
 from app.schemas.document import (
-    DocumentCreate, DocumentUpdate, DocumentResponse,
+    DocumentCreate, DocumentUpdate, DocumentResponse, DocumentAssociation, DocumentAssociationResponse,
     DocumentShareCreate, DocumentShareResponse, EditRequestDecision,
 )
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.document_service import DocumentService
+from app.services.document_association_service import DocumentAssociationService
 from app.services.docx_converter import html_to_docx
 from app.services.legal_document_catalog import get_legal_catalog, get_legal_context, validate_document_metadata
 
@@ -436,6 +437,28 @@ def list_documents(
     )
 
 
+@router.get("/unassociated")
+def list_unassociated_documents(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100),
+                                search: str = Query("", max_length=200),
+                                db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.models.document import Document, DocumentShare
+    from sqlalchemy import or_
+    account_id = DocumentService._require_account(user)
+    user_id = uuid.UUID(user.id)
+    q = db.query(Document).filter(Document.account_id == account_id, Document.is_deleted.is_(False),
+                                  Document.case_id.is_(None))
+    if not DocumentService._is_admin(user):
+        q = q.filter(or_(Document.owner_user_id == user_id, db.query(DocumentShare.id).filter(
+            DocumentShare.document_id == Document.id, DocumentShare.shared_with_user_id == user_id).exists()))
+    if search.strip():
+        q = q.filter(Document.title.ilike("%" + search.strip() + "%"))
+    total = q.count()
+    rows = q.order_by(Document.updated_at.desc(), Document.id.desc()).offset((page-1)*page_size).limit(page_size).all()
+    return {"items": [{"id": d.id, "title": d.title, "updated_at": d.updated_at} for d in rows],
+            "pagination": {"page": page, "page_size": page_size, "total_records": total,
+                           "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+
+
 @router.get("/trash")
 def list_document_trash(
     page: int = Query(default=1, ge=1),
@@ -541,3 +564,14 @@ def list_document_shares(document_id: uuid.UUID, db: Session = Depends(get_db), 
 @router.delete("/{document_id}/shares/{target_user_id}")
 def revoke_document_share(document_id: uuid.UUID, target_user_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     return DocumentService.revoke_share(db, document_id, target_user_id, user)
+
+@router.get("/{document_id}/association", response_model=DocumentAssociationResponse)
+def get_document_association(document_id: uuid.UUID, db: Session = Depends(get_db),
+                             user: LogsbeeUserContext = Depends(get_current_user)):
+    return DocumentAssociationService.get(db, user, document_id)
+
+
+@router.put("/{document_id}/association", response_model=DocumentAssociationResponse)
+def set_document_association(document_id: uuid.UUID, data: DocumentAssociation,
+                             db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return DocumentAssociationService.set(db, user, document_id, data)
