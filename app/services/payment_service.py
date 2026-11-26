@@ -23,7 +23,7 @@ class PaymentService:
         return client
 
     @classmethod
-    def create_fee(cls, db, user, data):
+    def create_fee(cls, db, user, data, *, commit=True):
         account_id, actor = PaymentAccessService.require_admin(user)
         client = cls.lock_client(db, account_id, data.client_id)
         if client.is_archived:
@@ -39,12 +39,15 @@ class PaymentService:
         db.add(fee)
         db.flush()
         PaymentScheduleService.add_initial(db, fee, rows)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(fee)
         return fee
 
     @classmethod
-    def record(cls, db, user, data):
+    def record(cls, db, user, data, *, commit=True):
         account_id, actor = PaymentAccessService.require_admin(user, "payments.record")
         cls.lock_client(db, account_id, data.client_id)
         if data.payment_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
@@ -63,7 +66,10 @@ class PaymentService:
             db.flush()
             for a in data.allocations:
                 db.add(PaymentAllocation(account_id=account_id, client_id=data.client_id, transaction_id=tx.id, **a.model_dump()))
-            db.commit()
+            if commit:
+                db.commit()
+            else:
+                db.flush()
         except IntegrityError as exc:
             db.rollback()
             raise HTTPException(409, "Payment conflicts with an existing record.") from exc
@@ -191,3 +197,12 @@ class PaymentService:
             raise HTTPException(409, "Adjustment conflicts with an existing record.") from exc
         db.refresh(row)
         return {"id":row.id,"adjusted_total":str(new_total)}
+
+    @classmethod
+    def create_initial(cls, db, user, client_id, case_id, details):
+        from app.schemas.payment import FeeCreate, PaymentCreate
+        fee = cls.create_fee(db, user, FeeCreate(client_id=client_id, case_id=case_id, **details.fee.model_dump()), commit=False)
+        if details.advance:
+            amount = min(details.advance.amount, fee.agreed_amount)
+            allocations = [{"fee_agreement_id":fee.id,"amount":amount}] if amount > ZERO else []
+            cls.record(db, user, PaymentCreate(client_id=client_id, allocations=allocations, **details.advance.model_dump()), commit=False)

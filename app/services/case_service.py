@@ -32,11 +32,21 @@ class CaseService:
         account_id, user_id, admin = ClientService.require_permission(user, "cases.create")
         client = ClientService.get_visible(db, user, client_id, "cases.create", lock=True)
         cls.require_active(client)
-        case = ClientCase(account_id=account_id, client_id=client.id, created_by=user_id, **data.model_dump())
+        case = ClientCase(account_id=account_id, client_id=client.id, created_by=user_id, **data.model_dump(exclude={'payment_details'}))
         db.add(case)
         db.flush()
         if not admin:
             db.add(CaseAssignment(account_id=account_id, client_id=client.id, case_id=case.id, user_id=user_id, assigned_by=user_id))
+        if data.payment_details is not None:
+            if not admin:
+                raise HTTPException(403, "Only administrators can configure initial payments.")
+            from app.services.payment_service import PaymentService
+            try:
+                db.flush()
+                PaymentService.create_initial(db, user, client.id, case.id, data.payment_details)
+            except Exception:
+                db.rollback()
+                raise
         ClientService.commit(db)
         db.refresh(case)
         return case

@@ -40,7 +40,7 @@ class ClientService:
     @classmethod
     def create(cls, db, user, data):
         account_id, user_id, admin = cls.require_permission(user, "clients.create")
-        client = Client(id=uuid.uuid4(), account_id=account_id, created_by=user_id, **data.model_dump())
+        client = Client(id=uuid.uuid4(), account_id=account_id, created_by=user_id, **data.model_dump(exclude={'payment_details'}))
         db.add(client)
         if not admin:
             # Flush parent first because these models have no ORM relationship.
@@ -52,6 +52,16 @@ class ClientService:
                     raise HTTPException(409, "A client with this phone number already exists in your organization.") from exc
                 raise
             db.add(ClientAssignment(account_id=account_id, client_id=client.id, user_id=user_id, assigned_by=user_id))
+        if data.payment_details is not None:
+            if not admin:
+                raise HTTPException(403, "Only administrators can configure initial payments.")
+            from app.services.payment_service import PaymentService
+            try:
+                db.flush()
+                PaymentService.create_initial(db, user, client.id, None, data.payment_details)
+            except Exception:
+                db.rollback()
+                raise
         cls.commit(db)
         db.refresh(client)
         return client

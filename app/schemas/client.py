@@ -1,3 +1,4 @@
+from app.schemas.payment import InitialPaymentDetails
 import re
 import uuid
 from datetime import datetime
@@ -49,6 +50,7 @@ class ClientFields(BaseModel):
 
 
 class ClientCreate(ClientFields):
+    payment_details: InitialPaymentDetails | None = None
     first_name: str = Field(min_length=1, max_length=100)
     last_name: str = Field(min_length=1, max_length=100)
     phone_number: str = Field(min_length=1, max_length=64)
