@@ -261,3 +261,13 @@ def get_receipt(receipt_id: UUID, db: Session = Depends(get_db), user=Depends(ge
     row = PaymentReceiptService.get(db,user,receipt_id)
     tx = db.query(PaymentTransaction).filter_by(account_id=row.account_id,client_id=row.client_id,id=row.transaction_id).one()
     return {"id":row.id,"receipt_number":row.receipt_number,"snapshot":row.snapshot,"reversed_at":tx.reversed_at}
+
+from fastapi.responses import Response
+from app.services.payment_receipt_pdf import render_receipt
+
+@router.get("/payments/receipts/{receipt_id}/download")
+def download_receipt(receipt_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    row = PaymentReceiptService.get(db,user,receipt_id)
+    tx = db.query(PaymentTransaction).filter_by(account_id=row.account_id,client_id=row.client_id,id=row.transaction_id).one()
+    return Response(content=render_receipt(row,tx.reversed_at),media_type="application/pdf",
+        headers={"Content-Disposition":f'attachment; filename="{row.receipt_number}.pdf"', "Cache-Control":"private, no-store"})
