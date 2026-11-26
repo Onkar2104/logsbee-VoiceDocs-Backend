@@ -71,3 +71,34 @@ def list_hearings(case_id: UUID, page: int = Query(1, ge=1), db: Session = Depen
 @router.post("/cases/{case_id}/payments/confirm-completion")
 def confirm_completion(case_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
     return PaymentEventService.confirm_completion(db, user, case_id)
+
+from app.schemas.payment import ExpenseCreate
+from app.models.payment import ClientExpense
+from app.services.client_service import ClientService
+
+def expense_response(row):
+    return {"id":row.id,"client_id":row.client_id,"case_id":row.case_id,"category":row.category,"description":row.description,"amount":str(row.amount),"expense_date":row.expense_date,"due_date":row.due_date,"is_billable":row.is_billable}
+
+@router.post("/payments/expenses", status_code=201)
+def create_expense(data: ExpenseCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return expense_response(PaymentService.create_expense(db, user, data))
+
+def expense_list(db, user, page, client_id=None, case_id=None):
+    q = PaymentAccessService.scope_query(db.query(ClientExpense), ClientExpense, user, "payments.expenses.view")
+    if client_id is not None:
+        q = q.filter(ClientExpense.client_id == client_id)
+    if case_id is not None:
+        q = q.filter(ClientExpense.case_id == case_id)
+    total = q.count()
+    rows = q.order_by(ClientExpense.expense_date.desc(), ClientExpense.id.desc()).offset((page-1)*10).limit(10).all()
+    return {"items":[expense_response(x) for x in rows],"pagination":{"page":page,"page_size":10,"total_records":total,"total_pages":(total+9)//10,"has_next":page*10<total,"has_previous":page>1}}
+
+@router.get("/clients/{client_id}/expenses")
+def client_expenses(client_id: UUID, page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    ClientService.get_visible(db, user, client_id)
+    return expense_list(db,user,page,client_id=client_id)
+
+@router.get("/cases/{case_id}/expenses")
+def case_expenses(case_id: UUID, page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    CaseService.get_visible(db,user,case_id)
+    return expense_list(db,user,page,case_id=case_id)

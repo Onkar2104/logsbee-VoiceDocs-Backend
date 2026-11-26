@@ -2,7 +2,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class CustomInstallment(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -23,8 +23,26 @@ class FeeCreate(BaseModel):
 
 class AllocationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    fee_agreement_id: UUID
+    fee_agreement_id: UUID | None = None
+    expense_id: UUID | None = None
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if (self.fee_agreement_id is None) == (self.expense_id is None):
+            raise ValueError("Select exactly one fee or expense.")
+        return self
+
+class ExpenseCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: UUID
+    case_id: UUID | None = None
+    category: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=5000)
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    expense_date: date
+    due_date: date | None = None
+    is_billable: bool = True
 
 class PaymentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")

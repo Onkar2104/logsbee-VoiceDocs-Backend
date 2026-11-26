@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.models.client import Client, ClientCase
-from app.models.payment import FeeAgreement, PaymentInstallment, PaymentTransaction, PaymentAllocation
+from app.models.payment import FeeAgreement, PaymentInstallment, PaymentTransaction, PaymentAllocation, ClientExpense
 from app.services.payment_access_service import PaymentAccessService
 
 from app.services.payment_schedule_service import PaymentScheduleService
@@ -49,12 +49,22 @@ class PaymentService:
             raise HTTPException(422, "Payment date cannot be in the future.")
         if sum((a.amount for a in data.allocations), ZERO) > data.amount:
             raise HTTPException(422, "Allocations exceed payment amount.")
-        if len({a.fee_agreement_id for a in data.allocations}) != len(data.allocations):
-            raise HTTPException(422, "Duplicate fee allocation.")
+        if len({(a.fee_agreement_id, a.expense_id) for a in data.allocations}) != len(data.allocations):
+            raise HTTPException(422, "Duplicate allocation target.")
         existing = db.query(PaymentTransaction).filter_by(account_id=account_id, idempotency_key=data.idempotency_key).one_or_none()
         if existing:
             raise HTTPException(409, "Payment request already recorded.")
         for a in data.allocations:
+            if a.expense_id is not None:
+                expense = db.query(ClientExpense).filter_by(account_id=account_id, client_id=data.client_id, id=a.expense_id).one_or_none()
+                if expense is None:
+                    raise HTTPException(404, "Expense not found.")
+                if not expense.is_billable:
+                    raise HTTPException(422, "Expense is not billable.")
+                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, expense_id=expense.id).scalar()
+                if paid + a.amount > expense.amount:
+                    raise HTTPException(422, "Allocation exceeds remaining expense.")
+                continue
             fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=data.client_id, id=a.fee_agreement_id).one_or_none()
             if fee is None:
                 raise HTTPException(404, "Fee agreement not found.")
@@ -76,3 +86,23 @@ class PaymentService:
             raise HTTPException(409, "Payment conflicts with an existing record.") from exc
         db.refresh(tx)
         return tx
+
+    @classmethod
+    def create_expense(cls, db, user, data):
+        account_id, actor = PaymentAccessService.require_admin(user, "payments.expenses.manage")
+        client = cls.lock_client(db, account_id, data.client_id)
+        if client.is_archived:
+            raise HTTPException(409, "Client is archived.")
+        if data.case_id is not None:
+            case = db.query(ClientCase).filter_by(account_id=account_id, client_id=client.id, id=data.case_id).one_or_none()
+            if case is None:
+                raise HTTPException(404, "Case not found.")
+            if case.is_archived:
+                raise HTTPException(409, "Case is archived.")
+        if data.expense_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
+            raise HTTPException(422, "Expense date cannot be in the future.")
+        expense = ClientExpense(account_id=account_id, created_by=actor, **data.model_dump())
+        db.add(expense)
+        db.commit()
+        db.refresh(expense)
+        return expense
