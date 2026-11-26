@@ -42,7 +42,9 @@ def process(account_id, candidate, channel):
             return
         # Durable claim precedes network I/O. Never automatically retry ambiguous sends.
         client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).with_for_update().one()
-        attempt = db.get(ReminderDelivery,attempt_id)
+        attempt = db.query(ReminderDelivery).filter_by(id=attempt_id,account_id=account_id).with_for_update().one()
+        if attempt.status != "pending":
+            return
         db.refresh(prefs)
         state = consent_state(db,client,channel)
         row = next((x for x in candidates(db,account_id) if x["kind"]==candidate["kind"] and x["id"]==candidate["id"]),None)
@@ -62,9 +64,21 @@ def process(account_id, candidate, channel):
                 attempt.status="uncertain"
         db.commit()
 
+def recover_interrupted():
+    # Lock rows without waiting for active network calls. An ambiguous attempt
+    # is never requeued; its unique event key remains reserved.
+    cutoff = datetime.now(timezone.utc)-timedelta(minutes=30)
+    with SessionLocal() as db:
+        rows = db.query(ReminderDelivery).filter(ReminderDelivery.status=="pending",ReminderDelivery.created_at<cutoff).order_by(ReminderDelivery.created_at).limit(500).with_for_update(skip_locked=True).all()
+        for row in rows:
+            row.status="uncertain"
+        db.commit()
+        log.info("Recovered %d interrupted reminder attempts",len(rows))
+
 def run_once():
     if not settings.payment_reminder_worker_enabled:
         return
+    recover_interrupted()
     with SessionLocal() as db:
         accounts = [p.account_id for p in db.query(PaymentReminderSettings).all() if p.email_enabled or p.whatsapp_enabled]
     for account_id in accounts:

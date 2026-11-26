@@ -542,6 +542,9 @@ def deliver_manual_reminder(data,db,user,channel):
     db.commit()
     db.refresh(attempt)
     client = db.query(Client).filter_by(account_id=account_id,id=attempt.client_id).with_for_update().one()
+    attempt = db.query(ReminderDelivery).filter_by(id=attempt.id,account_id=account_id).with_for_update().populate_existing().one()
+    if attempt.status != "pending":
+        return {"id":attempt.id,"status":attempt.status}
     row = find_due()
     state = consent_state(db,client,channel)
     if not row or not state["granted"] or state["recipient"]!=attempt.recipient or not reminder_preferences(db,account_id)[channel+"_enabled"]:
