@@ -27,3 +27,5 @@ from app.models.receipt_email import ReceiptEmailAttempt
 from app.models.payment_notification import PaymentNotification
 
 from app.models.payment_reminder_settings import PaymentReminderSettings
+
+from app.models.reminder_consent import ReminderConsent

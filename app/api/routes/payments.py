@@ -431,3 +431,50 @@ def update_reminder_settings(data: ReminderSettingsRequest,db: Session = Depends
     db.execute(pg_insert(PaymentReminderSettings).values(account_id=account_id,**values).on_conflict_do_update(index_elements=["account_id"],set_=values))
     db.commit()
     return {**reminder_preferences(db,account_id),"timezone":"Asia/Kolkata","external_delivery_ready":False}
+
+
+from typing import Literal
+from app.models.reminder_consent import ReminderConsent
+from app.services.reminder_consent import registered_recipient, consent_state
+
+class ConsentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    channel: Literal["email","whatsapp"]
+    granted: bool
+    recipient: str | None = Field(default=None,max_length=255)
+    evidence: str = Field(min_length=1,max_length=1000)
+
+def consent_client(db,user,client_id,lock=False):
+    account_id,actor = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    q = db.query(Client).filter_by(account_id=account_id,id=client_id)
+    client = (q.with_for_update() if lock else q).one_or_none()
+    if client is None:
+        raise HTTPException(404,"Client not found.")
+    return client,actor
+
+@router.get("/clients/{client_id}/reminder-consent")
+def get_client_consent(client_id: UUID,db: Session=Depends(get_db),user=Depends(get_current_user)):
+    client,_ = consent_client(db,user,client_id)
+    return {"channels":[consent_state(db,client,c) for c in ("email","whatsapp")]}
+
+@router.put("/clients/{client_id}/reminder-consent")
+def record_client_consent(client_id: UUID,data: ConsentRequest,db: Session=Depends(get_db),user=Depends(get_current_user)):
+    client,actor = consent_client(db,user,client_id,True)
+    recipient = registered_recipient(client,data.channel)
+    if not data.evidence.strip():
+        raise HTTPException(422,"Record the source of the client's consent or withdrawal.")
+    if data.granted and (client.is_archived or not recipient or recipient!=data.recipient):
+        raise HTTPException(409,"Confirm the current registered contact of an active client.")
+    db.add(ReminderConsent(account_id=client.account_id,client_id=client.id,actor_id=actor,channel=data.channel,granted=data.granted,recipient=recipient,evidence=data.evidence.strip(),created_at=datetime.now(timezone.utc)))
+    db.flush()
+    result = consent_state(db,client,data.channel)
+    db.commit()
+    return result
+
+@router.get("/clients/{client_id}/reminder-consent/history")
+def client_consent_history(client_id: UUID,page: int=Query(1,ge=1),db: Session=Depends(get_db),user=Depends(get_current_user)):
+    client,_ = consent_client(db,user,client_id)
+    q = db.query(ReminderConsent).filter_by(account_id=client.account_id,client_id=client.id)
+    total = q.count()
+    rows = q.order_by(ReminderConsent.created_at.desc(),ReminderConsent.id.desc()).offset((page-1)*10).limit(10).all()
+    return {"items":[{"id":x.id,"channel":x.channel,"granted":x.granted,"recipient":x.recipient,"evidence":x.evidence,"actor_id":x.actor_id,"created_at":x.created_at} for x in rows],"pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
