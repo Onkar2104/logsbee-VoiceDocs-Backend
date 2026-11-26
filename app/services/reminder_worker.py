@@ -1,5 +1,7 @@
 """One-shot scheduler. Run via an external cron or dedicated worker service."""
+import argparse
 import logging
+from app.services.reminder_schedule import scheduled_events
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from sqlalchemy.dialects.postgresql import insert
@@ -41,15 +43,7 @@ def candidates(db, account_id):
 
 def eligible_event(db, account_id, row, channel, prefs, state, now):
     # Only today's event or yesterday's missed event. Never backfill older events.
-    for age in (0, 1):
-        day = now.date()-timedelta(days=age)
-        if (day-row["due_date"]).days not in prefs.day_offsets:
-            continue
-        scheduled = datetime.fromisoformat(f"{day.isoformat()}T{prefs.send_time}").replace(tzinfo=IST)
-        if scheduled > now:
-            continue
-        if not state["recorded_at"] or state["recorded_at"] > scheduled or prefs.updated_at > scheduled:
-            return None
+    for day in scheduled_events(row["due_date"], prefs.day_offsets, prefs.send_time, now, state["recorded_at"], prefs.updated_at):
         prefix = f'{channel}:{row["kind"]}:{row["id"]}:{row["due_date"]}:'
         keys = [prefix+day.isoformat(),prefix+now.date().isoformat()]
         if db.query(ReminderDelivery.id).filter(ReminderDelivery.account_id==account_id,ReminderDelivery.event_key.in_(keys)).first():
@@ -123,8 +117,33 @@ def recover_interrupted():
         db.commit()
         log.info("Recovered %d interrupted reminder attempts",len(rows))
 
+def dry_run():
+    """Read-only eligibility check; never claim, recover, notify or send."""
+    counts = {"email": 0, "whatsapp": 0}
+    with SessionLocal() as db:
+        accounts = {a for a, _ in active_admins(db)}
+        now = datetime.now(IST)
+        for account_id in accounts:
+            prefs = db.get(PaymentReminderSettings, account_id)
+            if not prefs or now.strftime("%H:%M") < prefs.send_time:
+                continue
+            for row in candidates(db, account_id):
+                client = db.query(Client).filter_by(account_id=account_id, id=row["client_id"]).one_or_none()
+                if not client:
+                    continue
+                for channel, (ready, _) in CHANNELS.items():
+                    if not ready() or not getattr(prefs, channel+"_enabled"):
+                        continue
+                    state = consent_state(db, client, channel)
+                    if state["granted"] and eligible_event(db, account_id, row, channel, prefs, state, now):
+                        counts[channel] += 1
+        db.rollback()
+    log.info("Dry run: eligible email=%d whatsapp=%d; no messages sent", counts["email"], counts["whatsapp"])
+
+
 def run_once():
     if not settings.payment_reminder_worker_enabled:
+        log.info("Automatic reminder worker disabled; no messages sent")
         return
     recover_interrupted()
     with SessionLocal() as db:
@@ -158,5 +177,11 @@ def run_once():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     log.info("Reminder cycle started")
-    run_once()
+    parser = argparse.ArgumentParser(description="VoiceDocs payment reminder worker")
+    parser.add_argument("--dry-run", action="store_true", help="Read-only eligibility check without sending")
+    args = parser.parse_args()
+    if args.dry_run:
+        dry_run()
+    else:
+        run_once()
     log.info("Reminder cycle finished")
