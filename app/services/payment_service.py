@@ -1,0 +1,76 @@
+from decimal import Decimal
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+from app.models.client import Client, ClientCase
+from app.models.payment import FeeAgreement, PaymentInstallment, PaymentTransaction, PaymentAllocation
+from app.services.payment_access_service import PaymentAccessService
+
+ZERO = Decimal("0.00")
+
+class PaymentService:
+    @staticmethod
+    def lock_client(db, account_id, client_id):
+        client = db.query(Client).filter_by(account_id=account_id, id=client_id).with_for_update().one_or_none()
+        if client is None:
+            raise HTTPException(404, "Client not found.")
+        return client
+
+    @classmethod
+    def create_fee(cls, db, user, data):
+        account_id, actor = PaymentAccessService.require_admin(user)
+        client = cls.lock_client(db, account_id, data.client_id)
+        if client.is_archived:
+            raise HTTPException(409, "Client is archived.")
+        if data.case_id:
+            case = db.query(ClientCase).filter_by(account_id=account_id, client_id=client.id, id=data.case_id).one_or_none()
+            if case is None:
+                raise HTTPException(404, "Case not found.")
+            if case.is_archived:
+                raise HTTPException(409, "Case is archived.")
+        if data.payment_schedule == "once" and data.first_due_date is None:
+            raise HTTPException(422, "A due date is required.")
+        fee = FeeAgreement(account_id=account_id, created_by=actor, **data.model_dump())
+        db.add(fee)
+        db.flush()
+        if data.payment_schedule == "once" and fee.agreed_amount > ZERO:
+            db.add(PaymentInstallment(account_id=account_id, client_id=client.id, fee_agreement_id=fee.id,
+                amount=fee.agreed_amount, due_date=fee.first_due_date, trigger_type="once", event_key="once"))
+        db.commit()
+        db.refresh(fee)
+        return fee
+
+    @classmethod
+    def record(cls, db, user, data):
+        account_id, actor = PaymentAccessService.require_admin(user, "payments.record")
+        cls.lock_client(db, account_id, data.client_id)
+        if data.payment_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
+            raise HTTPException(422, "Payment date cannot be in the future.")
+        if sum((a.amount for a in data.allocations), ZERO) > data.amount:
+            raise HTTPException(422, "Allocations exceed payment amount.")
+        if len({a.fee_agreement_id for a in data.allocations}) != len(data.allocations):
+            raise HTTPException(422, "Duplicate fee allocation.")
+        existing = db.query(PaymentTransaction).filter_by(account_id=account_id, idempotency_key=data.idempotency_key).one_or_none()
+        if existing:
+            raise HTTPException(409, "Payment request already recorded.")
+        for a in data.allocations:
+            fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=data.client_id, id=a.fee_agreement_id).one_or_none()
+            if fee is None:
+                raise HTTPException(404, "Fee agreement not found.")
+            paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id).scalar()
+            if paid + a.amount > fee.agreed_amount:
+                raise HTTPException(422, "Allocation exceeds remaining fee.")
+        tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations"}))
+        db.add(tx)
+        try:
+            db.flush()
+            for a in data.allocations:
+                db.add(PaymentAllocation(account_id=account_id, client_id=data.client_id, transaction_id=tx.id, **a.model_dump()))
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "Payment conflicts with an existing record.") from exc
+        db.refresh(tx)
+        return tx
