@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     document_ai_fallback_timeout_seconds: float = 60.0
 
     payment_email_enabled: bool = False
+    payment_reminder_email_enabled: bool = False
     mailjet_apikey_public: str = ""
     mailjet_apikey_private: str = ""
     mailjet_sender_email: str = ""

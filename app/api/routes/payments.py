@@ -478,3 +478,60 @@ def client_consent_history(client_id: UUID,page: int=Query(1,ge=1),db: Session=D
     total = q.count()
     rows = q.order_by(ReminderConsent.created_at.desc(),ReminderConsent.id.desc()).offset((page-1)*10).limit(10).all()
     return {"items":[{"id":x.id,"channel":x.channel,"granted":x.granted,"recipient":x.recipient,"evidence":x.evidence,"actor_id":x.actor_id,"created_at":x.created_at} for x in rows],"pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
+
+
+from app.models.reminder_delivery import ReminderDelivery
+from app.services.payment_email import reminder_email_ready, send_payment_reminder
+
+class ManualReminderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["installment","expense"]
+    obligation_id: UUID
+    recipient: EmailStr
+
+@router.post("/payments/reminders/email")
+def manual_email_reminder(data: ManualReminderRequest,db: Session=Depends(get_db),user=Depends(get_current_user)):
+    account_id,_ = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    if not reminder_email_ready() or not reminder_preferences(db,account_id)["email_enabled"]:
+        raise HTTPException(409,"Email reminders are disabled.")
+    def find_due():
+        rows = due_report(db,user,1,False,365,all_rows=True)+due_report(db,user,1,True,all_rows=True)
+        return next((x for x in rows if x["kind"]==data.kind and x["id"]==data.obligation_id),None)
+    row = find_due()
+    if not row:
+        raise HTTPException(404,"Outstanding dated obligation not found.")
+    client = db.query(Client).filter_by(account_id=account_id,id=row["client_id"]).with_for_update().one()
+    state = consent_state(db,client,"email")
+    if not state["granted"] or state["recipient"]!=str(data.recipient):
+        raise HTTPException(409,"Current client email consent is required.")
+    today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
+    key = f'email:{data.kind}:{data.obligation_id}:{row["due_date"]}:{today}'
+    existing = db.query(ReminderDelivery).filter_by(account_id=account_id,event_key=key).first()
+    if existing:
+        return {"id":existing.id,"status":existing.status}
+    attempt = ReminderDelivery(account_id=account_id,client_id=client.id,event_key=key,recipient=state["recipient"],status="pending",created_at=datetime.now(timezone.utc))
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    client = db.query(Client).filter_by(account_id=account_id,id=attempt.client_id).with_for_update().one()
+    row = find_due()
+    state = consent_state(db,client,"email")
+    if not row or not state["granted"] or state["recipient"]!=attempt.recipient or not reminder_preferences(db,account_id)["email_enabled"]:
+        attempt.status="cancelled"
+    else:
+        stage = "overdue" if row["due_date"]<today else "today" if row["due_date"]==today else "upcoming"
+        try:
+            send_payment_reminder(attempt.recipient,row["due_date"],row["outstanding"],stage)
+            attempt.status="accepted"
+        except Exception:
+            attempt.status="uncertain"
+    db.commit()
+    return {"id":attempt.id,"status":attempt.status}
+
+@router.get("/payments/reminders/history")
+def reminder_delivery_history(page: int=Query(1,ge=1),db: Session=Depends(get_db),user=Depends(get_current_user)):
+    account_id,_ = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    q = db.query(ReminderDelivery).filter_by(account_id=account_id)
+    total=q.count()
+    rows=q.order_by(ReminderDelivery.created_at.desc(),ReminderDelivery.id.desc()).offset((page-1)*10).limit(10).all()
+    return {"items":[{"id":x.id,"client_id":x.client_id,"recipient":x.recipient,"status":x.status,"created_at":x.created_at} for x in rows],"pagination":{"page":page,"has_next":page*10<total,"total_pages":(total+9)//10}}

@@ -18,3 +18,21 @@ def send_receipt_email(recipient, receipt_number, pdf):
     messages = response.json().get("Messages",[])
     if not messages or messages[0].get("Status") != "success":
         raise RuntimeError("Email provider did not accept the receipt.")
+
+
+def reminder_email_ready():
+    return bool(settings.payment_reminder_email_enabled and settings.mailjet_apikey_public and settings.mailjet_apikey_private and settings.mailjet_sender_email)
+
+def send_payment_reminder(recipient, due_date, outstanding, stage):
+    if not reminder_email_ready():
+        raise RuntimeError("Reminder email is disabled.")
+    subject = {"upcoming":"Upcoming payment reminder","today":"Payment due today","overdue":"Overdue payment reminder"}[stage]
+    response = httpx.post("https://api.mailjet.com/v3.1/send", auth=(settings.mailjet_apikey_public,settings.mailjet_apikey_private),timeout=15,json={"Messages":[{
+        "From":{"Email":settings.mailjet_sender_email,"Name":"VoiceDocs"},
+        "To":[{"Email":recipient}],"Subject":subject,
+        "TextPart":f"Payment reminder: INR {outstanding} outstanding, due {due_date}. Please contact your legal service provider for details. If you have already paid, please disregard this reminder. To stop reminders, contact your service provider."
+    }]})
+    response.raise_for_status()
+    messages = response.json().get("Messages",[])
+    if not messages or messages[0].get("Status") != "success":
+        raise RuntimeError("Provider acceptance not confirmed.")

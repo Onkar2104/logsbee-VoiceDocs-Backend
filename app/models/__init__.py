@@ -29,3 +29,5 @@ from app.models.payment_notification import PaymentNotification
 from app.models.payment_reminder_settings import PaymentReminderSettings
 
 from app.models.reminder_consent import ReminderConsent
+
+from app.models.reminder_delivery import ReminderDelivery
