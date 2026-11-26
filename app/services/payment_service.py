@@ -17,7 +17,7 @@ ZERO = Decimal("0.00")
 class PaymentService:
     @staticmethod
     def lock_client(db, account_id, client_id):
-        client = db.query(Client).filter_by(account_id=account_id, id=client_id).with_for_update().one_or_none()
+        client = db.query(Client).filter_by(account_id=account_id, id=client_id).populate_existing().with_for_update().one_or_none()
         if client is None:
             raise HTTPException(404, "Client not found.")
         return client
@@ -49,7 +49,9 @@ class PaymentService:
     @classmethod
     def record(cls, db, user, data, *, commit=True):
         account_id, actor = PaymentAccessService.require_admin(user, "payments.record")
-        cls.lock_client(db, account_id, data.client_id)
+        client = cls.lock_client(db, account_id, data.client_id)
+        if client.is_archived:
+            raise HTTPException(409,"Restore archived client first.")
         if data.payment_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
             raise HTTPException(422, "Payment date cannot be in the future.")
         if sum((a.amount for a in data.allocations), ZERO) > data.amount:
@@ -114,6 +116,13 @@ class PaymentService:
         return tx
 
     @staticmethod
+    def require_active_target(db, account_id, client_id, target):
+        if target.case_id is not None:
+            case = db.query(ClientCase).filter_by(account_id=account_id,client_id=client_id,id=target.case_id).populate_existing().one_or_none()
+            if case is None or case.is_archived:
+                raise HTTPException(409,"Restore archived case before allocating payments.")
+
+    @staticmethod
     def validate_allocations(db, account_id, client_id, allocations):
         if len({(a.fee_agreement_id, a.expense_id) for a in allocations}) != len(allocations):
             raise HTTPException(422, "Duplicate allocation target.")
@@ -122,6 +131,7 @@ class PaymentService:
                 expense = db.query(ClientExpense).filter_by(account_id=account_id, client_id=client_id, id=a.expense_id).one_or_none()
                 if expense is None:
                     raise HTTPException(404, "Expense not found.")
+                PaymentService.require_active_target(db,account_id,client_id,expense)
                 if not expense.is_billable:
                     raise HTTPException(422, "Expense is not billable.")
                 paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=client_id, expense_id=expense.id).scalar()
@@ -131,6 +141,7 @@ class PaymentService:
             fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=client_id, id=a.fee_agreement_id).one_or_none()
             if fee is None:
                 raise HTTPException(404, "Fee agreement not found.")
+            PaymentService.require_active_target(db,account_id,client_id,fee)
             paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=fee.id).scalar()
             limit = fee.agreed_amount
             if fee.payment_schedule == "hearing_additional":
@@ -145,7 +156,9 @@ class PaymentService:
         tx = db.query(PaymentTransaction).filter_by(account_id=account_id, id=transaction_id).one_or_none()
         if tx is None:
             raise HTTPException(404, "Payment not found.")
-        cls.lock_client(db, account_id, tx.client_id)
+        client = cls.lock_client(db, account_id, tx.client_id)
+        if client.is_archived:
+            raise HTTPException(409,"Restore archived client first.")
         db.refresh(tx)
         if tx.reversed_at is not None:
             raise HTTPException(409, "Payment is reversed.")

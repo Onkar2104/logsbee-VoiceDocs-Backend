@@ -62,7 +62,7 @@ def process(account_id, candidate, channel):
     with SessionLocal() as db:
         if not active_admins(db,account_id):
             return
-        client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).with_for_update().one_or_none()
+        client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).populate_existing().with_for_update().one_or_none()
         prefs = db.get(PaymentReminderSettings,account_id)
         now = datetime.now(IST)
         if not client or not prefs or not ready() or not getattr(prefs,channel+"_enabled") or now.strftime("%H:%M") < prefs.send_time:
@@ -82,7 +82,7 @@ def process(account_id, candidate, channel):
         if not claimed:
             return
         # Durable claim precedes network I/O. Never automatically retry ambiguous sends.
-        client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).with_for_update().one()
+        client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).populate_existing().with_for_update().one()
         attempt = db.query(ReminderDelivery).filter_by(id=attempt_id,account_id=account_id).with_for_update().one()
         if attempt.status != "pending":
             return

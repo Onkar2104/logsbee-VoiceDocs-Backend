@@ -80,8 +80,16 @@ class ClientService:
         client = cls.get_visible(db, user, client_id, "clients.update", lock=True)
         if client.is_archived:
             raise HTTPException(409, "Restore the client before editing.")
+        from app.services.reminder_consent import registered_recipient, latest_consent
+        from app.models.reminder_consent import ReminderConsent
+        previous = {channel:registered_recipient(client,channel) for channel in ("email","whatsapp")}
         for key, value in data.model_dump(exclude_unset=True).items():
             setattr(client, key, value)
+        for channel, recipient in previous.items():
+            if registered_recipient(client,channel) != recipient:
+                consent = latest_consent(db,client,channel)
+                if consent and consent.granted:
+                    db.add(ReminderConsent(account_id=client.account_id,client_id=client.id,actor_id=uuid.UUID(user.id),channel=channel,granted=False,recipient=recipient,evidence="Automatically revoked after registered contact changed.",created_at=datetime.now(timezone.utc)))
         client.updated_by = uuid.UUID(user.id)
         cls.commit(db)
         db.refresh(client)
