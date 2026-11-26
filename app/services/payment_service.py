@@ -10,6 +10,8 @@ from app.services.payment_access_service import PaymentAccessService
 
 from app.services.payment_schedule_service import PaymentScheduleService
 
+from app.models.payment_adjustment import PaymentAdjustment
+
 ZERO = Decimal("0.00")
 
 class PaymentService:
@@ -127,6 +129,7 @@ class PaymentService:
             limit = fee.agreed_amount
             if fee.payment_schedule == "hearing_additional":
                 limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=fee.id, trigger_type="hearing_additional").scalar()
+            limit += db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=fee.id).scalar()
             if paid + a.amount > limit:
                 raise HTTPException(422, "Allocation exceeds remaining fee.")
 
@@ -159,3 +162,32 @@ class PaymentService:
             db.rollback()
             raise HTTPException(409, "Credit request conflicts with an existing record.") from exc
         return {"transaction_id":tx.id,"allocated_amount":str(amount),"remaining_credit":str(tx.amount-allocated-amount)}
+
+    @classmethod
+    def adjust_fee(cls, db, user, data):
+        account_id, actor = PaymentAccessService.require_admin(user)
+        fee = db.query(FeeAgreement).filter_by(account_id=account_id, id=data.fee_agreement_id).one_or_none()
+        if fee is None:
+            raise HTTPException(404, "Fee not found.")
+        cls.lock_client(db, account_id, fee.client_id)
+        db.refresh(fee)
+        # Restrict to flexible agreements until schedule amendment rules exist.
+        if fee.payment_schedule != "flexible":
+            raise HTTPException(409, "Only flexible agreements can be adjusted currently.")
+        if db.query(PaymentAdjustment).filter_by(account_id=account_id, request_key=data.request_key).first():
+            raise HTTPException(409, "Adjustment already recorded.")
+        adjusted = db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter_by(account_id=account_id, client_id=fee.client_id, fee_agreement_id=fee.id).scalar()
+        active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
+        paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=fee.client_id, fee_agreement_id=fee.id).filter(PaymentAllocation.transaction_id.in_(active)).scalar()
+        new_total = fee.agreed_amount + adjusted + data.amount
+        if new_total < paid or new_total > Decimal("999999999999.99"):
+            raise HTTPException(422, "Adjusted fee is outside permitted balance.")
+        row = PaymentAdjustment(account_id=account_id, client_id=fee.client_id, actor_id=actor, **data.model_dump())
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "Adjustment conflicts with an existing record.") from exc
+        db.refresh(row)
+        return {"id":row.id,"adjusted_total":str(new_total)}

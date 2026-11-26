@@ -17,3 +17,5 @@ __all__ = [
 from app.models.payment import FeeAgreement, CaseHearing, PaymentInstallment, ClientExpense, PaymentTransaction, PaymentAllocation
 
 from app.models.payment_credit import PaymentCreditEvent
+
+from app.models.payment_adjustment import PaymentAdjustment

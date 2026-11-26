@@ -119,3 +119,23 @@ from app.schemas.payment import CreditAllocate
 @router.post("/payments/transactions/{transaction_id}/allocate-credit")
 def allocate_credit(transaction_id: UUID, data: CreditAllocate, db: Session = Depends(get_db), user=Depends(get_current_user)):
     return PaymentService.allocate_credit(db, user, transaction_id, data)
+
+from decimal import Decimal
+from pydantic import model_validator
+
+class FeeAdjustmentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    fee_agreement_id: UUID
+    request_key: str = Field(min_length=1, max_length=100)
+    amount: Decimal = Field(max_digits=14, decimal_places=2)
+    reason: str = Field(min_length=3, max_length=2000)
+
+    @model_validator(mode="after")
+    def nonzero(self):
+        if self.amount == 0:
+            raise ValueError("Adjustment cannot be zero.")
+        return self
+
+@router.post("/payments/adjustments", status_code=201)
+def adjust_fee(data: FeeAdjustmentCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return PaymentService.adjust_fee(db,user,data)

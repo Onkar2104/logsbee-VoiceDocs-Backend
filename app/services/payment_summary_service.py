@@ -6,6 +6,8 @@ from app.services.payment_access_service import PaymentAccessService
 from app.services.client_service import ClientService
 from app.services.case_service import CaseService
 
+from app.models.payment_adjustment import PaymentAdjustment
+
 ZERO = Decimal("0.00")
 
 class PaymentSummaryService:
@@ -27,6 +29,8 @@ class PaymentSummaryService:
         ids = fees.with_entities(FeeAgreement.id).subquery()
         total = fees.with_entities(func.coalesce(func.sum(FeeAgreement.agreed_amount), 0)).scalar()
         total += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter(PaymentInstallment.account_id == account_id, PaymentInstallment.fee_agreement_id.in_(db.query(ids.c.id)), PaymentInstallment.trigger_type == "hearing_additional").scalar()
+        adjustments = db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter(PaymentAdjustment.account_id == account_id, PaymentAdjustment.fee_agreement_id.in_(db.query(ids.c.id))).scalar()
+        total += adjustments
         active_ids = db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None))
         allocated = db.query(PaymentAllocation.fee_agreement_id, func.sum(PaymentAllocation.amount)).filter(PaymentAllocation.account_id == account_id, PaymentAllocation.transaction_id.in_(active_ids), PaymentAllocation.fee_agreement_id.in_(db.query(ids.c.id))).group_by(PaymentAllocation.fee_agreement_id).all()
         paid = sum((amount for _, amount in allocated), ZERO)
@@ -34,7 +38,7 @@ class PaymentSummaryService:
         today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
         due = db.query(PaymentInstallment.fee_agreement_id, func.sum(PaymentInstallment.amount)).filter(PaymentInstallment.account_id == account_id, PaymentInstallment.fee_agreement_id.in_(db.query(ids.c.id)), PaymentInstallment.due_date < today).group_by(PaymentInstallment.fee_agreement_id).all()
         overdue = sum((max(ZERO, amount-paid_by_fee.get(fee_id, ZERO)) for fee_id, amount in due), ZERO)
-        result = {"currency":"INR", "total_fees":str(total), "allocated_paid":str(paid), "outstanding_fees":str(total-paid), "overdue_fees":str(overdue)}
+        result = {"currency":"INR", "total_fees":str(total), "net_adjustments":str(adjustments), "allocated_paid":str(paid), "outstanding_fees":str(total-paid), "overdue_fees":str(overdue)}
         # Expense details require their own permission.
         _, _, expense_admin = ClientService.require_permission(user, "payments.view")
         if expense_admin or "payments.expenses.view" in (user.permission_codes or []):
@@ -48,6 +52,11 @@ class PaymentSummaryService:
             expense_total = billable.with_entities(func.coalesce(func.sum(ClientExpense.amount), 0)).scalar()
             nonbillable = expenses.filter(ClientExpense.is_billable.is_(False)).with_entities(func.coalesce(func.sum(ClientExpense.amount), 0)).scalar()
             expense_paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.account_id == account_id, PaymentAllocation.transaction_id.in_(active_ids), PaymentAllocation.expense_id.in_(db.query(expense_ids.c.id))).scalar()
+            overdue_expenses = billable.filter(ClientExpense.due_date < today)
+            overdue_ids = overdue_expenses.with_entities(ClientExpense.id).subquery()
+            overdue_total = overdue_expenses.with_entities(func.coalesce(func.sum(ClientExpense.amount), 0)).scalar()
+            overdue_paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.account_id == account_id, PaymentAllocation.transaction_id.in_(active_ids), PaymentAllocation.expense_id.in_(db.query(overdue_ids.c.id))).scalar()
+            result.update(overdue_expenses=str(overdue_total-overdue_paid), total_overdue=str(overdue+overdue_total-overdue_paid))
             result.update(billable_expenses=str(expense_total), nonbillable_expenses=str(nonbillable), expense_paid=str(expense_paid), outstanding_expenses=str(expense_total-expense_paid), total_outstanding=str(total-paid+expense_total-expense_paid))
         # Full transaction amounts may cover unrelated cases. Expose only to admin at client or organization level.
         if admin and case_id is None:
