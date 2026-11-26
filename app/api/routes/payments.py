@@ -198,3 +198,53 @@ def client_balances(page: int = Query(1, ge=1), db: Session = Depends(get_db), u
 def organization_expenses(page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
     PaymentAccessService.require_admin(user, "payments.reports.view")
     return expense_list(db,user,page)
+
+
+def due_report(db, user, page, overdue, days=30):
+    account_id, _ = PaymentAccessService.require_admin(user, "payments.reports.view")
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
+    paid = db.query(PaymentAllocation.fee_agreement_id, func.sum(PaymentAllocation.amount)).filter(
+        PaymentAllocation.account_id == account_id, PaymentAllocation.transaction_id.in_(active),
+        PaymentAllocation.fee_agreement_id.is_not(None)).group_by(PaymentAllocation.fee_agreement_id).all()
+    remaining_paid = dict(paid)
+    rows = []
+    def include(d):
+        return d < today if overdue else today <= d <= today + timedelta(days=days)
+    # Apply fee allocations to dated installments in earliest-due order.
+    installments = db.query(PaymentInstallment, FeeAgreement).join(
+        FeeAgreement, (FeeAgreement.id == PaymentInstallment.fee_agreement_id) &
+        (FeeAgreement.account_id == PaymentInstallment.account_id) &
+        (FeeAgreement.client_id == PaymentInstallment.client_id)).filter(
+        PaymentInstallment.account_id == account_id, PaymentInstallment.due_date.is_not(None)
+    ).order_by(PaymentInstallment.due_date, PaymentInstallment.id)
+    for inst, fee in installments.yield_per(500):
+        available = remaining_paid.get(fee.id, Decimal("0"))
+        applied = min(available, inst.amount)
+        remaining_paid[fee.id] = available - applied
+        if inst.amount > applied and include(inst.due_date):
+            rows.append(dict(id=inst.id, client_id=inst.client_id, case_id=fee.case_id,
+                title=fee.title, kind="installment", due_date=inst.due_date,
+                amount=str(inst.amount), paid=str(applied), outstanding=str(inst.amount-applied)))
+    expense_paid = dict(db.query(PaymentAllocation.expense_id, func.sum(PaymentAllocation.amount)).filter(
+        PaymentAllocation.account_id == account_id, PaymentAllocation.transaction_id.in_(active),
+        PaymentAllocation.expense_id.is_not(None)).group_by(PaymentAllocation.expense_id).all())
+    expenses = db.query(ClientExpense).filter_by(account_id=account_id, is_billable=True).filter(ClientExpense.due_date.is_not(None))
+    for expense in expenses.yield_per(500):
+        applied = expense_paid.get(expense.id, Decimal("0"))
+        if expense.amount > applied and include(expense.due_date):
+            rows.append(dict(id=expense.id, client_id=expense.client_id, case_id=expense.case_id,
+                title=expense.category, kind="expense", due_date=expense.due_date,
+                amount=str(expense.amount), paid=str(applied), outstanding=str(expense.amount-applied)))
+    rows.sort(key=lambda row: (row["due_date"], str(row["id"])))
+    total = len(rows)
+    return {"as_of":today,"currency":"INR","total_outstanding":str(sum((Decimal(row["outstanding"]) for row in rows), Decimal("0"))),
+            "items":rows[(page-1)*10:page*10],"pagination":{"page":page,"page_size":10,"total_records":total,"total_pages":(total+9)//10,"has_next":page*10<total,"has_previous":page>1}}
+
+@router.get("/payments/upcoming")
+def upcoming_payments(page: int = Query(1, ge=1), days: int = Query(30, ge=0, le=365), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return due_report(db,user,page,False,days)
+
+@router.get("/payments/overdue")
+def overdue_payments(page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return due_report(db,user,page,True)
