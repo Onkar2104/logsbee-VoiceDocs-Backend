@@ -139,3 +139,30 @@ class FeeAdjustmentCreate(BaseModel):
 @router.post("/payments/adjustments", status_code=201)
 def adjust_fee(data: FeeAdjustmentCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
     return PaymentService.adjust_fee(db,user,data)
+
+from sqlalchemy import func
+from app.models.payment import FeeAgreement, PaymentAllocation, PaymentInstallment
+from app.models.payment_adjustment import PaymentAdjustment
+
+@router.get("/payments/targets")
+def payment_targets(client_id: UUID, case_id: UUID | None = None, kind: str = Query("fee", pattern="^(fee|expense)$"), page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    ClientService.get_visible(db, user, client_id)
+    model = FeeAgreement if kind == "fee" else ClientExpense
+    q = PaymentAccessService.scope_query(db.query(model), model, user, "payments.view" if kind == "fee" else "payments.expenses.view").filter(model.client_id == client_id)
+    if case_id is not None:
+        q = q.filter(model.case_id == case_id)
+    if kind == "expense":
+        q = q.filter(model.is_billable.is_(True))
+    total = q.count()
+    active = db.query(PaymentTransaction.id).filter(PaymentTransaction.reversed_at.is_(None), PaymentTransaction.client_id == client_id)
+    items = []
+    for row in q.order_by(model.created_at.desc(), model.id.desc()).offset((page-1)*10).limit(10).all():
+        amount = row.agreed_amount if kind == "fee" else row.amount
+        if kind == "fee":
+            amount += db.query(func.coalesce(func.sum(PaymentAdjustment.amount),0)).filter_by(account_id=row.account_id,client_id=client_id,fee_agreement_id=row.id).scalar()
+            if row.payment_schedule == "hearing_additional":
+                amount += db.query(func.coalesce(func.sum(PaymentInstallment.amount),0)).filter_by(account_id=row.account_id,client_id=client_id,fee_agreement_id=row.id,trigger_type="hearing_additional").scalar()
+        target = PaymentAllocation.fee_agreement_id if kind == "fee" else PaymentAllocation.expense_id
+        paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount),0)).filter(PaymentAllocation.account_id == row.account_id, PaymentAllocation.client_id == client_id, target == row.id, PaymentAllocation.transaction_id.in_(active)).scalar()
+        items.append({"id":row.id,"case_id":row.case_id,"title":row.title if kind == "fee" else row.category,"schedule":row.payment_schedule if kind == "fee" else None,"amount":str(amount),"paid":str(paid),"outstanding":str(amount-paid)})
+    return {"items":items,"pagination":{"page":page,"total_pages":(total+9)//10,"has_next":page*10<total}}
