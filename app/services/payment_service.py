@@ -184,7 +184,7 @@ class PaymentService:
             case = db.query(ClientCase).filter_by(account_id=account_id,client_id=fee.client_id,id=fee.case_id).one()
             if case.is_archived:
                 raise HTTPException(409, "Restore archived case first.")
-        if fee.payment_schedule not in ("flexible","once"):
+        if fee.payment_schedule not in ("flexible","once","monthly","custom"):
             raise HTTPException(409, "This schedule requires a dedicated amendment workflow.")
         if db.query(PaymentAdjustment).filter_by(account_id=account_id, request_key=data.request_key).first():
             raise HTTPException(409, "Adjustment already recorded.")
@@ -207,6 +207,39 @@ class PaymentService:
                 if installment.amount != previous_total:
                     raise HTTPException(409, "Existing schedule is inconsistent.")
                 installment.amount = new_total
+        if fee.payment_schedule in ("monthly","custom"):
+            # Preserve all existing dates and all paid portions. Only future,
+            # unpaid capacity may be reduced; increases extend the last future row.
+            today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+            installments = db.query(PaymentInstallment).filter_by(
+                account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id
+            ).order_by(PaymentInstallment.due_date,PaymentInstallment.id).all()
+            if not installments or any(x.due_date is None for x in installments) or sum((x.amount for x in installments),ZERO)!=previous_total:
+                raise HTTPException(409,"Existing installment schedule is inconsistent.")
+            remaining_paid = paid
+            editable = []
+            for installment in installments:
+                applied = min(remaining_paid,installment.amount)
+                remaining_paid -= applied
+                if installment.due_date > today and applied == ZERO:
+                    editable.append(installment)
+            if not editable:
+                raise HTTPException(409,"No unpaid future installment is available for amendment.")
+            if data.amount > ZERO:
+                editable[-1].amount += data.amount
+            else:
+                remaining = -data.amount
+                # Keep every row positive; removing scheduled rows requires a
+                # separate cancellation workflow.
+                capacity = sum((x.amount-Decimal("0.01") for x in editable),ZERO)
+                if remaining > capacity:
+                    raise HTTPException(422,"Reduction exceeds amendable future installments.")
+                for installment in reversed(editable):
+                    reduction = min(remaining,installment.amount-Decimal("0.01"))
+                    installment.amount -= reduction
+                    remaining -= reduction
+                    if remaining == ZERO:
+                        break
         row = PaymentAdjustment(account_id=account_id, client_id=fee.client_id, actor_id=actor, **data.model_dump())
         db.add(row)
         try:
