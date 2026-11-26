@@ -1,5 +1,5 @@
 from uuid import UUID
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
 from app.api.dependencies.current_user import get_current_user
 from app.db.session import get_db
@@ -317,7 +317,7 @@ def receipt_email_history(receipt_id: UUID, page: int = Query(1,ge=1), db: Sessi
 def send_receipt(receipt_id: UUID, data: ReceiptSendRequest, db: Session = Depends(get_db), user=Depends(get_current_user)):
     account_id,actor = PaymentAccessService.require_admin(user,"payments.receipts.send")
     receipt = PaymentReceiptService.get(db,user,receipt_id)
-    client = db.query(Client).filter_by(account_id=account_id,id=receipt.client_id).with_for_update().one()
+    client = db.query(Client).filter_by(account_id=account_id,id=receipt.client_id).populate_existing().with_for_update().one()
     existing = db.query(ReceiptEmailAttempt).filter_by(account_id=account_id,request_key=data.request_key).one_or_none()
     if existing:
         if existing.receipt_id != receipt.id or existing.recipient != str(data.recipient):
@@ -474,7 +474,7 @@ class ConsentRequest(BaseModel):
 def consent_client(db,user,client_id,lock=False):
     account_id,actor = PaymentAccessService.require_admin(user,"payments.reminders.manage")
     q = db.query(Client).filter_by(account_id=account_id,id=client_id)
-    client = (q.with_for_update() if lock else q).one_or_none()
+    client = (q.populate_existing().with_for_update() if lock else q).one_or_none()
     if client is None:
         raise HTTPException(404,"Client not found.")
     return client,actor
@@ -543,7 +543,7 @@ def deliver_manual_reminder(data,db,user,channel):
     row = find_due()
     if not row:
         raise HTTPException(404,"Outstanding dated obligation not found.")
-    client = db.query(Client).filter_by(account_id=account_id,id=row["client_id"]).with_for_update().one()
+    client = db.query(Client).filter_by(account_id=account_id,id=row["client_id"]).populate_existing().with_for_update().one()
     state = consent_state(db,client,channel)
     if not state["granted"] or state["recipient"]!=str(data.recipient):
         raise HTTPException(409,"Current client channel consent is required.")
@@ -556,13 +556,14 @@ def deliver_manual_reminder(data,db,user,channel):
     db.add(attempt)
     db.commit()
     db.refresh(attempt)
-    client = db.query(Client).filter_by(account_id=account_id,id=attempt.client_id).with_for_update().one()
+    client = db.query(Client).filter_by(account_id=account_id,id=attempt.client_id).populate_existing().with_for_update().one()
     attempt = db.query(ReminderDelivery).filter_by(id=attempt.id,account_id=account_id).with_for_update().populate_existing().one()
     if attempt.status != "pending":
         return {"id":attempt.id,"status":attempt.status}
+    db.expire_all()
     row = find_due()
     state = consent_state(db,client,channel)
-    if not row or not state["granted"] or state["recipient"]!=attempt.recipient or not reminder_preferences(db,account_id)[channel+"_enabled"]:
+    if not row or row["client_id"] != client.id or f'{channel}:{data.kind}:{data.obligation_id}:{row["due_date"]}:{today}' != key or not ready() or not state["granted"] or state["recipient"]!=attempt.recipient or not reminder_preferences(db,account_id)[channel+"_enabled"]:
         attempt.status="cancelled"
     else:
         stage = "overdue" if row["due_date"]<today else "today" if row["due_date"]==today else "upcoming"
