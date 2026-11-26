@@ -350,12 +350,17 @@ def notification_scope(db,user):
 @router.post("/payments/notifications/refresh")
 def refresh_notifications(db: Session = Depends(get_db), user=Depends(get_current_user)):
     account_id, actor, q = notification_scope(db,user)
+    count = generate_notifications(db,account_id,actor)
+    db.commit()
+    return {"created":count,"unread":q.filter(PaymentNotification.read_at.is_(None)).count()}
+
+def generate_notifications(db,account_id,actor):
     today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
     prefs = reminder_preferences(db,account_id)
     if not prefs["dashboard_enabled"]:
-        return {"created":0,"unread":q.filter(PaymentNotification.read_at.is_(None)).count()}
+        return 0
     offsets = prefs["day_offsets"]
-    rows = due_report(db,user,1,False,max([0]+[-n for n in offsets if n<0]),all_rows=True) + due_report(db,user,1,True,all_rows=True)
+    rows = due_report_for_account(db,account_id,1,False,max([0]+[-n for n in offsets if n<0]),all_rows=True) + due_report_for_account(db,account_id,1,True,all_rows=True)
     rows = [row for row in rows if (today-row["due_date"]).days in offsets]
     count = 0
     for row in rows:
@@ -365,8 +370,7 @@ def refresh_notifications(db: Session = Depends(get_db), user=Depends(get_curren
         payload = {**row,"id":str(row["id"]),"client_id":str(row["client_id"]),"case_id":str(row["case_id"]) if row["case_id"] else None,"due_date":row["due_date"].isoformat(),"stage":stage}
         result = db.execute(pg_insert(PaymentNotification).values(id=uuid4(),account_id=account_id,user_id=actor,event_key=key,due_date=row["due_date"],payload=payload,created_at=datetime.now(timezone.utc)).on_conflict_do_nothing(index_elements=["account_id","user_id","event_key"]))
         count += result.rowcount
-    db.commit()
-    return {"created":count,"unread":q.filter(PaymentNotification.read_at.is_(None)).count()}
+    return count
 
 @router.get("/payments/notifications")
 def list_payment_notifications(page: int = Query(1,ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):

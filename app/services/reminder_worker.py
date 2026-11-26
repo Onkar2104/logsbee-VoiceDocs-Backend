@@ -3,6 +3,8 @@ import logging
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import text
+from uuid import UUID
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.client import Client
@@ -11,12 +13,27 @@ from app.models.payment_reminder_settings import PaymentReminderSettings
 from app.services.reminder_consent import consent_state
 from app.services.payment_email import reminder_email_ready, send_payment_reminder
 from app.services.payment_whatsapp import reminder_whatsapp_ready, send_whatsapp_reminder
-from app.api.routes.payments import due_report_for_account
+from app.api.routes.payments import due_report_for_account, generate_notifications, reminder_preferences
 
 log = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
 CHANNELS = {"email": (reminder_email_ready, send_payment_reminder),
             "whatsapp": (reminder_whatsapp_ready, send_whatsapp_reminder)}
+
+def active_admins(db, account_id=None):
+    # Shared identity database only. Missing tables or failed queries stop delivery.
+    sql = """SELECT a.account_id, u.id FROM accounts a
+        JOIN users u ON u.account_id=a.account_id
+        JOIN user_roles r ON r.id=u.user_role_id
+        WHERE a.is_active=true AND a.is_deleted=false
+        AND u.is_active=true AND u.is_deleted=false AND u.is_email_verified=true
+        AND r.is_system_role=true AND r.is_deleted=false AND lower(r.name)='admin'
+        AND (r.account_id IS NULL OR r.account_id=a.account_id)"""
+    params = {}
+    if account_id is not None:
+        sql += " AND a.account_id=:account_id"
+        params["account_id"] = account_id.hex
+    return [(UUID(str(a)),UUID(str(u))) for a,u in db.execute(text(sql),params)]
 
 def candidates(db, account_id):
     return (due_report_for_account(db,account_id,1,False,365,all_rows=True)
@@ -25,6 +42,8 @@ def candidates(db, account_id):
 def process(account_id, candidate, channel):
     ready, send = CHANNELS[channel]
     with SessionLocal() as db:
+        if not active_admins(db,account_id):
+            return
         client = db.query(Client).filter_by(account_id=account_id,id=candidate["client_id"]).with_for_update().one_or_none()
         prefs = db.get(PaymentReminderSettings,account_id)
         now = datetime.now(IST)
@@ -49,7 +68,7 @@ def process(account_id, candidate, channel):
         state = consent_state(db,client,channel)
         row = next((x for x in candidates(db,account_id) if x["kind"]==candidate["kind"] and x["id"]==candidate["id"]),None)
         current = datetime.now(IST)
-        if (not row or not state["granted"] or state["recipient"]!=attempt.recipient
+        if (not active_admins(db,account_id) or not row or not state["granted"] or state["recipient"]!=attempt.recipient
             or not ready() or not getattr(prefs,channel+"_enabled") or current.date()!=now.date()
             or current.strftime("%H:%M") < prefs.send_time
             or (current.date()-row["due_date"]).days not in prefs.day_offsets
@@ -80,7 +99,20 @@ def run_once():
         return
     recover_interrupted()
     with SessionLocal() as db:
-        accounts = [p.account_id for p in db.query(PaymentReminderSettings).all() if p.email_enabled or p.whatsapp_enabled]
+        admins = active_admins(db)
+        accounts = sorted({a for a,_ in admins})
+    for account_id,actor in admins:
+        try:
+            with SessionLocal() as db:
+                if (account_id,actor) not in active_admins(db,account_id):
+                    continue
+                prefs = reminder_preferences(db,account_id)
+                if datetime.now(IST).strftime("%H:%M") >= prefs["send_time"]:
+                    count = generate_notifications(db,account_id,actor)
+                    db.commit()
+                    log.info("Generated %d dashboard notifications",count)
+        except Exception:
+            log.error("Dashboard notification generation failed.")
     for account_id in accounts:
         try:
             with SessionLocal() as db:
