@@ -54,3 +54,8 @@ class PaymentCreate(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=100)
     notes: str | None = Field(default=None, max_length=5000)
     allocations: list[AllocationCreate] = Field(default_factory=list, max_length=100)
+
+class CreditAllocate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_key: str = Field(min_length=1, max_length=100)
+    allocations: list[AllocationCreate] = Field(min_length=1, max_length=100)

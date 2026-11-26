@@ -113,3 +113,9 @@ class ReversePayment(BaseModel):
 def reverse_payment(transaction_id: UUID, data: ReversePayment, db: Session = Depends(get_db), user=Depends(get_current_user)):
     tx = PaymentService.reverse(db, user, transaction_id, data.reason)
     return {"id":tx.id,"reversed_at":tx.reversed_at,"reversed_by":tx.reversed_by,"reversal_reason":tx.reversal_reason}
+
+from app.schemas.payment import CreditAllocate
+
+@router.post("/payments/transactions/{transaction_id}/allocate-credit")
+def allocate_credit(transaction_id: UUID, data: CreditAllocate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return PaymentService.allocate_credit(db, user, transaction_id, data)

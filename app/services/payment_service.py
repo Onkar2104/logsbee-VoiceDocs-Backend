@@ -54,26 +54,7 @@ class PaymentService:
         existing = db.query(PaymentTransaction).filter_by(account_id=account_id, idempotency_key=data.idempotency_key).one_or_none()
         if existing:
             raise HTTPException(409, "Payment request already recorded.")
-        for a in data.allocations:
-            if a.expense_id is not None:
-                expense = db.query(ClientExpense).filter_by(account_id=account_id, client_id=data.client_id, id=a.expense_id).one_or_none()
-                if expense is None:
-                    raise HTTPException(404, "Expense not found.")
-                if not expense.is_billable:
-                    raise HTTPException(422, "Expense is not billable.")
-                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=data.client_id, expense_id=expense.id).scalar()
-                if paid + a.amount > expense.amount:
-                    raise HTTPException(422, "Allocation exceeds remaining expense.")
-                continue
-            fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=data.client_id, id=a.fee_agreement_id).one_or_none()
-            if fee is None:
-                raise HTTPException(404, "Fee agreement not found.")
-            paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id).scalar()
-            limit = fee.agreed_amount
-            if fee.payment_schedule == "hearing_additional":
-                limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id, trigger_type="hearing_additional").scalar()
-            if paid + a.amount > limit:
-                raise HTTPException(422, "Allocation exceeds remaining fee.")
+        cls.validate_allocations(db, account_id, data.client_id, data.allocations)
         tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations"}))
         db.add(tx)
         try:
@@ -123,3 +104,58 @@ class PaymentService:
         db.commit()
         db.refresh(tx)
         return tx
+
+    @staticmethod
+    def validate_allocations(db, account_id, client_id, allocations):
+        if len({(a.fee_agreement_id, a.expense_id) for a in allocations}) != len(allocations):
+            raise HTTPException(422, "Duplicate allocation target.")
+        for a in allocations:
+            if a.expense_id is not None:
+                expense = db.query(ClientExpense).filter_by(account_id=account_id, client_id=client_id, id=a.expense_id).one_or_none()
+                if expense is None:
+                    raise HTTPException(404, "Expense not found.")
+                if not expense.is_billable:
+                    raise HTTPException(422, "Expense is not billable.")
+                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=client_id, expense_id=expense.id).scalar()
+                if paid + a.amount > expense.amount:
+                    raise HTTPException(422, "Allocation exceeds remaining expense.")
+                continue
+            fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=client_id, id=a.fee_agreement_id).one_or_none()
+            if fee is None:
+                raise HTTPException(404, "Fee agreement not found.")
+            paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=fee.id).scalar()
+            limit = fee.agreed_amount
+            if fee.payment_schedule == "hearing_additional":
+                limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=fee.id, trigger_type="hearing_additional").scalar()
+            if paid + a.amount > limit:
+                raise HTTPException(422, "Allocation exceeds remaining fee.")
+
+    @classmethod
+    def allocate_credit(cls, db, user, transaction_id, data):
+        account_id, actor = PaymentAccessService.require_admin(user, "payments.record")
+        tx = db.query(PaymentTransaction).filter_by(account_id=account_id, id=transaction_id).one_or_none()
+        if tx is None:
+            raise HTTPException(404, "Payment not found.")
+        cls.lock_client(db, account_id, tx.client_id)
+        db.refresh(tx)
+        if tx.reversed_at is not None:
+            raise HTTPException(409, "Payment is reversed.")
+        from app.models.payment_credit import PaymentCreditEvent
+        prior = db.query(PaymentCreditEvent).filter_by(account_id=account_id, request_key=data.request_key).one_or_none()
+        if prior is not None:
+            raise HTTPException(409, "Credit request already recorded.")
+        allocated = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=tx.client_id, transaction_id=tx.id).scalar()
+        amount = sum((a.amount for a in data.allocations), ZERO)
+        if amount > tx.amount - allocated:
+            raise HTTPException(422, "Allocation exceeds available credit.")
+        cls.validate_allocations(db, account_id, tx.client_id, data.allocations)
+        event = PaymentCreditEvent(account_id=account_id, client_id=tx.client_id, transaction_id=tx.id, request_key=data.request_key, actor_id=actor, amount=amount, details=[{"fee_agreement_id":str(a.fee_agreement_id) if a.fee_agreement_id else None,"expense_id":str(a.expense_id) if a.expense_id else None,"amount":str(a.amount)} for a in data.allocations])
+        db.add(event)
+        for a in data.allocations:
+            db.add(PaymentAllocation(account_id=account_id, client_id=tx.client_id, transaction_id=tx.id, **a.model_dump()))
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "Credit request conflicts with an existing record.") from exc
+        return {"transaction_id":tx.id,"allocated_amount":str(amount),"remaining_credit":str(tx.amount-allocated-amount)}
