@@ -43,3 +43,31 @@ def history(client_id: UUID | None = None, page: int = Query(1, ge=1), page_size
     total = q.count()
     rows = q.order_by(PaymentTransaction.payment_date.desc(), PaymentTransaction.id.desc()).offset((page-1)*page_size).limit(page_size).all()
     return {"items": [{"id": x.id, "client_id": x.client_id, "amount": str(x.amount), "payment_date": x.payment_date, "payment_method": x.payment_method, "transaction_reference": x.transaction_reference} for x in rows], "pagination": {"page": page, "page_size": page_size, "total_records": total, "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+
+from app.schemas.payment_event import HearingCreate, HearingUpdate
+from app.services.payment_event_service import PaymentEventService
+from app.models.payment import CaseHearing
+from app.services.case_service import CaseService
+
+def hearing_response(row):
+    return {"id": row.id, "case_id": row.case_id, "hearing_date": row.hearing_date, "status": row.status, "notes": row.notes}
+
+@router.post("/cases/{case_id}/hearings", status_code=201)
+def create_hearing(case_id: UUID, data: HearingCreate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return hearing_response(PaymentEventService.create_hearing(db, user, case_id, data))
+
+@router.patch("/cases/{case_id}/hearings/{hearing_id}")
+def update_hearing(case_id: UUID, hearing_id: UUID, data: HearingUpdate, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return hearing_response(PaymentEventService.update_hearing(db, user, case_id, hearing_id, data))
+
+@router.get("/cases/{case_id}/hearings")
+def list_hearings(case_id: UUID, page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    case, _ = CaseService.get_visible(db, user, case_id)
+    q = db.query(CaseHearing).filter_by(account_id=case.account_id, client_id=case.client_id, case_id=case.id)
+    total = q.count()
+    rows = q.order_by(CaseHearing.hearing_date.desc(), CaseHearing.id.desc()).offset((page-1)*10).limit(10).all()
+    return {"items": [hearing_response(x) for x in rows], "pagination": {"page":page,"page_size":10,"total_records":total,"total_pages":(total+9)//10,"has_next":page*10<total,"has_previous":page>1}}
+
+@router.post("/cases/{case_id}/payments/confirm-completion")
+def confirm_completion(case_id: UUID, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return PaymentEventService.confirm_completion(db, user, case_id)

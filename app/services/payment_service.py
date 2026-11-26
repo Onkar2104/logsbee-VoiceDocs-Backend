@@ -59,7 +59,10 @@ class PaymentService:
             if fee is None:
                 raise HTTPException(404, "Fee agreement not found.")
             paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id).scalar()
-            if paid + a.amount > fee.agreed_amount:
+            limit = fee.agreed_amount
+            if fee.payment_schedule == "hearing_additional":
+                limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id, trigger_type="hearing_additional").scalar()
+            if paid + a.amount > limit:
                 raise HTTPException(422, "Allocation exceeds remaining fee.")
         tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations"}))
         db.add(tx)

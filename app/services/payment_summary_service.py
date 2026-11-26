@@ -26,6 +26,7 @@ class PaymentSummaryService:
             fees = fees.filter(FeeAgreement.case_id == case_id)
         ids = fees.with_entities(FeeAgreement.id).subquery()
         total = fees.with_entities(func.coalesce(func.sum(FeeAgreement.agreed_amount), 0)).scalar()
+        total += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter(PaymentInstallment.account_id == account_id, PaymentInstallment.fee_agreement_id.in_(db.query(ids.c.id)), PaymentInstallment.trigger_type == "hearing_additional").scalar()
         allocated = db.query(PaymentAllocation.fee_agreement_id, func.sum(PaymentAllocation.amount)).filter(PaymentAllocation.account_id == account_id, PaymentAllocation.fee_agreement_id.in_(db.query(ids.c.id))).group_by(PaymentAllocation.fee_agreement_id).all()
         paid = sum((amount for _, amount in allocated), ZERO)
         paid_by_fee = dict(allocated)
