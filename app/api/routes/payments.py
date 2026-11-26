@@ -509,6 +509,7 @@ def client_consent_history(client_id: UUID,page: int=Query(1,ge=1),db: Session=D
 
 from app.models.reminder_delivery import ReminderDelivery
 from app.services.payment_email import reminder_email_ready, send_payment_reminder
+from app.services.payment_reminder_template import build_payment_reminder
 
 from app.services.payment_whatsapp import reminder_whatsapp_ready, send_whatsapp_reminder
 
@@ -523,6 +524,28 @@ class WhatsAppReminderRequest(BaseModel):
     kind: Literal["installment","expense"]
     obligation_id: UUID
     recipient: str = Field(pattern=r"^\+[1-9][0-9]{7,14}$")
+
+@router.post("/payments/reminders/email/preview")
+def preview_email_reminder(data: ManualReminderRequest, db: Session=Depends(get_db), user=Depends(get_current_user)):
+    account_id,_ = PaymentAccessService.require_admin(user,"payments.reminders.manage")
+    if not reminder_email_ready() or not reminder_preferences(db,account_id)["email_enabled"]:
+        raise HTTPException(409,"Email reminder channel is disabled.")
+    rows = due_report(db,user,1,False,365,all_rows=True)+due_report(db,user,1,True,all_rows=True)
+    row = next((x for x in rows if x["kind"]==data.kind and x["id"]==data.obligation_id),None)
+    if not row:
+        raise HTTPException(404,"Outstanding dated obligation not found.")
+    client = db.query(Client).filter_by(account_id=account_id,id=row["client_id"]).one_or_none()
+    if not client:
+        raise HTTPException(404,"Client not found.")
+    state = consent_state(db,client,"email")
+    if not state["granted"] or state["recipient"]!=str(data.recipient):
+        raise HTTPException(409,"Current client email consent is required.")
+    today = datetime.now(timezone(timedelta(hours=5,minutes=30))).date()
+    stage = "overdue" if row["due_date"]<today else "today" if row["due_date"]==today else "upcoming"
+    message = build_payment_reminder(row["due_date"],row["outstanding"],stage,user.account.name)
+    key = f'email:{data.kind}:{data.obligation_id}:{row["due_date"]}:{today}'
+    existing = db.query(ReminderDelivery).filter_by(account_id=account_id,event_key=key).first()
+    return {**message,"recipient":state["recipient"],"existing_status":existing.status if existing else None}
 
 @router.post("/payments/reminders/email")
 def manual_email_reminder(data: ManualReminderRequest,db: Session=Depends(get_db),user=Depends(get_current_user)):
