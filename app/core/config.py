@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     document_ai_timeout_seconds: float = 180.0
     document_ai_fallback_timeout_seconds: float = 60.0
 
+    payment_email_enabled: bool = False
+    mailjet_apikey_public: str = ""
+    mailjet_apikey_private: str = ""
+    mailjet_sender_email: str = ""
+
     client_file_encryption_key: str = ""
 
     # Google OAuth
