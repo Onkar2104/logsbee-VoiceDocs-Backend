@@ -6,6 +6,7 @@ from app.models.client import ClientCase
 from app.models.payment import CaseHearing, FeeAgreement, PaymentInstallment
 from app.services.payment_access_service import PaymentAccessService
 from app.services.payment_service import PaymentService
+from app.models.payment_adjustment import PaymentAdjustment
 
 class PaymentEventService:
     @staticmethod
@@ -25,11 +26,13 @@ class PaymentEventService:
         q = db.query(PaymentInstallment).filter_by(account_id=fee.account_id, client_id=fee.client_id, fee_agreement_id=fee.id)
         if q.filter_by(event_key=key).first():
             return
+        adjusted = db.query(func.coalesce(func.sum(PaymentAdjustment.amount),0)).filter_by(account_id=fee.account_id,client_id=fee.client_id,fee_agreement_id=fee.id).scalar()
+        revised_total = fee.agreed_amount + adjusted
         if fee.payment_schedule == "completion":
-            amount = fee.agreed_amount
+            amount = revised_total
         elif fee.payment_schedule == "hearing_fixed":
             accrued = q.with_entities(func.coalesce(func.sum(PaymentInstallment.amount), 0)).scalar()
-            amount = min(fee.installment_amount, max(Decimal("0"), fee.agreed_amount-accrued))
+            amount = min(fee.installment_amount, max(Decimal("0"), revised_total-accrued))
         else:
             amount = fee.installment_amount
         if amount and amount > 0:

@@ -184,17 +184,40 @@ class PaymentService:
             case = db.query(ClientCase).filter_by(account_id=account_id,client_id=fee.client_id,id=fee.case_id).one()
             if case.is_archived:
                 raise HTTPException(409, "Restore archived case first.")
-        if fee.payment_schedule not in ("flexible","once","monthly","custom"):
+        if fee.payment_schedule not in ("flexible","once","monthly","custom","hearing_fixed","hearing_additional","completion"):
             raise HTTPException(409, "This schedule requires a dedicated amendment workflow.")
         if db.query(PaymentAdjustment).filter_by(account_id=account_id, request_key=data.request_key).first():
             raise HTTPException(409, "Adjustment already recorded.")
         adjusted = db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter_by(account_id=account_id, client_id=fee.client_id, fee_agreement_id=fee.id).scalar()
         active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
         paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=fee.client_id, fee_agreement_id=fee.id).filter(PaymentAllocation.transaction_id.in_(active)).scalar()
-        new_total = fee.agreed_amount + adjusted + data.amount
+        hearing_charges = ZERO
+        if fee.payment_schedule == "hearing_additional":
+            hearing_charges = db.query(func.coalesce(func.sum(PaymentInstallment.amount),0)).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id,trigger_type="hearing_additional").scalar()
+        new_total = fee.agreed_amount + adjusted + hearing_charges + data.amount
         if new_total < paid or new_total > Decimal("999999999999.99"):
             raise HTTPException(422, "Adjusted fee is outside permitted balance.")
-        previous_total = fee.agreed_amount + adjusted
+        previous_total = fee.agreed_amount + adjusted + hearing_charges
+        if fee.payment_schedule == "hearing_fixed":
+            accrued = db.query(func.coalesce(func.sum(PaymentInstallment.amount),0)).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id).scalar()
+            if new_total < accrued:
+                raise HTTPException(422,"Revised cap cannot be below completed hearing charges.")
+        if fee.payment_schedule == "completion":
+            if db.query(PaymentInstallment).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id,event_key="completion").first():
+                raise HTTPException(409,"Confirmed completion charges require a separate correction workflow.")
+        if fee.payment_schedule == "hearing_additional":
+            base = db.query(PaymentInstallment).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id,event_key="base").one_or_none()
+            revised_base = new_total-hearing_charges
+            if revised_base <= ZERO or revised_base < paid:
+                raise HTTPException(422,"Revised base must remain positive and cover existing allocations.")
+            if base is None:
+                if previous_total-hearing_charges != ZERO:
+                    raise HTTPException(409,"Existing base schedule is inconsistent.")
+                PaymentScheduleService.add_initial(db,fee,[(revised_base,fee.first_due_date,"base","base")])
+            else:
+                if base.amount != previous_total-hearing_charges:
+                    raise HTTPException(409,"Existing base schedule is inconsistent.")
+                base.amount = revised_base
         if fee.payment_schedule == "once":
             installment = db.query(PaymentInstallment).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id,event_key="base").one_or_none()
             if new_total == ZERO:
