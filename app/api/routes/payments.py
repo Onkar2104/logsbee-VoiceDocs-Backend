@@ -144,6 +144,16 @@ from sqlalchemy import func
 from app.models.payment import FeeAgreement, PaymentAllocation, PaymentInstallment
 from app.models.payment_adjustment import PaymentAdjustment
 
+@router.get("/payments/adjustments")
+def adjustment_history(fee_agreement_id: UUID, page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
+    account_id, _ = PaymentAccessService.require_admin(user)
+    fee = db.query(FeeAgreement).filter_by(account_id=account_id,id=fee_agreement_id).one_or_none()
+    if fee is None:
+        raise HTTPException(404,"Fee not found.")
+    q = db.query(PaymentAdjustment).filter_by(account_id=account_id,client_id=fee.client_id,fee_agreement_id=fee.id)
+    rows = q.order_by(PaymentAdjustment.created_at.desc(),PaymentAdjustment.id.desc()).offset((page-1)*10).limit(11).all()
+    return {"items":[{"id":x.id,"amount":str(x.amount),"reason":x.reason,"actor_id":x.actor_id,"created_at":x.created_at} for x in rows[:10]],"pagination":{"page":page,"has_next":len(rows)>10}}
+
 @router.get("/payments/targets")
 def payment_targets(client_id: UUID, case_id: UUID | None = None, kind: str = Query("fee", pattern="^(fee|expense)$"), page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
     ClientService.get_visible(db, user, client_id)
