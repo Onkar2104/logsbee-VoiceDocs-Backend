@@ -13,3 +13,5 @@ __all__ = [
     "Document", "DocumentShare", "DocumentFormatVersion", "AudioRecording", "GoogleDriveConnection",
     "GoogleOAuthState", "UserPreferences", "UserSettings",
 ]
+
+from app.models.payment import FeeAgreement, CaseHearing, PaymentInstallment, ClientExpense, PaymentTransaction, PaymentAllocation
