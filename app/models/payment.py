@@ -115,6 +115,9 @@ class PaymentTransaction(Base):
     idempotency_key = Column(String(100), nullable=False)
     notes = Column(Text)
     recorded_by = ref()
+    reversed_at = Column(DateTime(timezone=True))
+    reversed_by = ref(True)
+    reversal_reason = Column(Text)
     created_at = created()
     __table_args__ = (
         ForeignKeyConstraint(["account_id","client_id"], ["clients.account_id","clients.id"], ondelete="RESTRICT"),

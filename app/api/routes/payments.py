@@ -42,7 +42,7 @@ def history(client_id: UUID | None = None, page: int = Query(1, ge=1), page_size
         q = q.filter_by(client_id=client_id)
     total = q.count()
     rows = q.order_by(PaymentTransaction.payment_date.desc(), PaymentTransaction.id.desc()).offset((page-1)*page_size).limit(page_size).all()
-    return {"items": [{"id": x.id, "client_id": x.client_id, "amount": str(x.amount), "payment_date": x.payment_date, "payment_method": x.payment_method, "transaction_reference": x.transaction_reference} for x in rows], "pagination": {"page": page, "page_size": page_size, "total_records": total, "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+    return {"items": [{"id": x.id, "client_id": x.client_id, "amount": str(x.amount), "payment_date": x.payment_date, "payment_method": x.payment_method, "transaction_reference": x.transaction_reference, "reversed_at": x.reversed_at, "reversed_by": x.reversed_by, "reversal_reason": x.reversal_reason} for x in rows], "pagination": {"page": page, "page_size": page_size, "total_records": total, "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
 
 from app.schemas.payment_event import HearingCreate, HearingUpdate
 from app.services.payment_event_service import PaymentEventService
@@ -102,3 +102,14 @@ def client_expenses(client_id: UUID, page: int = Query(1, ge=1), db: Session = D
 def case_expenses(case_id: UUID, page: int = Query(1, ge=1), db: Session = Depends(get_db), user=Depends(get_current_user)):
     CaseService.get_visible(db,user,case_id)
     return expense_list(db,user,page,case_id=case_id)
+
+from pydantic import BaseModel, ConfigDict, Field
+
+class ReversePayment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str = Field(min_length=3, max_length=2000)
+
+@router.post("/payments/transactions/{transaction_id}/reverse")
+def reverse_payment(transaction_id: UUID, data: ReversePayment, db: Session = Depends(get_db), user=Depends(get_current_user)):
+    tx = PaymentService.reverse(db, user, transaction_id, data.reason)
+    return {"id":tx.id,"reversed_at":tx.reversed_at,"reversed_by":tx.reversed_by,"reversal_reason":tx.reversal_reason}

@@ -21,7 +21,12 @@ def upgrade():
     for model in (Client, ClientCase, *TABLES):
         model.__table__.to_metadata(metadata)
     for model in TABLES:
-        metadata.tables[model.__tablename__].create(op.get_bind())
+        table = metadata.tables[model.__tablename__]
+        if model.__tablename__ == "payment_transactions":
+            for name in ("reversed_at", "reversed_by", "reversal_reason"):
+                if name in table.c:
+                    table._columns.remove(table.c[name])
+        table.create(op.get_bind())
 
 def downgrade():
     for model in reversed(TABLES):

@@ -1,5 +1,5 @@
 from decimal import Decimal
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -61,14 +61,14 @@ class PaymentService:
                     raise HTTPException(404, "Expense not found.")
                 if not expense.is_billable:
                     raise HTTPException(422, "Expense is not billable.")
-                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, expense_id=expense.id).scalar()
+                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=data.client_id, expense_id=expense.id).scalar()
                 if paid + a.amount > expense.amount:
                     raise HTTPException(422, "Allocation exceeds remaining expense.")
                 continue
             fee = db.query(FeeAgreement).filter_by(account_id=account_id, client_id=data.client_id, id=a.fee_agreement_id).one_or_none()
             if fee is None:
                 raise HTTPException(404, "Fee agreement not found.")
-            paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id).scalar()
+            paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter(PaymentAllocation.transaction_id.in_(db.query(PaymentTransaction.id).filter(PaymentTransaction.account_id == account_id, PaymentTransaction.reversed_at.is_(None)))).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id).scalar()
             limit = fee.agreed_amount
             if fee.payment_schedule == "hearing_additional":
                 limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=data.client_id, fee_agreement_id=fee.id, trigger_type="hearing_additional").scalar()
@@ -106,3 +106,20 @@ class PaymentService:
         db.commit()
         db.refresh(expense)
         return expense
+
+    @classmethod
+    def reverse(cls, db, user, transaction_id, reason):
+        account_id, actor = PaymentAccessService.require_admin(user, "payments.reverse")
+        tx = db.query(PaymentTransaction).filter_by(account_id=account_id, id=transaction_id).one_or_none()
+        if tx is None:
+            raise HTTPException(404, "Payment not found.")
+        cls.lock_client(db, account_id, tx.client_id)
+        db.refresh(tx)
+        if tx.reversed_at is not None:
+            raise HTTPException(409, "Payment already reversed.")
+        tx.reversed_at = datetime.now(timezone.utc)
+        tx.reversed_by = actor
+        tx.reversal_reason = reason
+        db.commit()
+        db.refresh(tx)
+        return tx
