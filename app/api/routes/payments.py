@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
@@ -596,7 +597,8 @@ def deliver_manual_reminder(data,db,user,channel):
             else:
                 send(attempt.recipient,row["due_date"],row["outstanding"],stage)
             attempt.status="accepted"
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Manual reminder uncertain: attempt=%s channel=%s exception_type=%s", attempt.id, channel, type(exc).__name__)
             attempt.status="uncertain"
     db.commit()
     return {"id":attempt.id,"status":attempt.status}

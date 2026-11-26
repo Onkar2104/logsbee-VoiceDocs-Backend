@@ -107,7 +107,8 @@ def process(account_id, candidate, channel):
                 else:
                     send(attempt.recipient,row["due_date"],row["outstanding"],stage)
                 attempt.status="accepted"
-            except Exception:
+            except Exception as exc:
+                log.warning("Scheduled reminder uncertain: attempt=%s channel=%s exception_type=%s", attempt.id, channel, type(exc).__name__)
                 attempt.status="uncertain"
         db.commit()
 

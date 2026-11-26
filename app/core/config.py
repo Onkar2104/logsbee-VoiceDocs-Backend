@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     whatsapp_graph_version: str = ""
     whatsapp_reminder_template: str = ""
     whatsapp_template_language: str = "en"
+    email_provider: str = "mailjet"
+    gmail_address: str = ""
+    gmail_app_password: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
     mailjet_apikey_public: str = ""
     mailjet_apikey_private: str = ""
     mailjet_sender_email: str = ""
