@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from fastapi import HTTPException
 
-from app.models.client import ClientCase, CaseAssignment
+from app.models.client import ClientCase, CaseAssignment, ClientAssignment
 from app.repositories.case_repository import CaseRepository
 from app.schemas.case import validate_dates
 from app.services.client_service import ClientService
@@ -15,12 +15,14 @@ class CaseService:
 
     @classmethod
     def get_visible(cls, db, user, case_id, permission="cases.view", lock=False):
-        account_id, _, _ = ClientService.require_permission(user, permission)
+        account_id, user_id, admin = ClientService.require_permission(user, permission)
         case = CaseRepository.get(db, account_id, case_id)
         if case is None:
             raise HTTPException(404, "Case not found.")
         # Lock parent first, matching assignment and client archive operations.
         client = ClientService.get_visible(db, user, case.client_id, permission, lock=lock)
+        if not admin and not (db.query(ClientAssignment).filter_by(account_id=account_id, client_id=case.client_id, user_id=user_id).first() or db.query(CaseAssignment).filter_by(account_id=account_id, client_id=case.client_id, case_id=case.id, user_id=user_id).first()):
+            raise HTTPException(404, "Case not found.")
         if lock:
             db.refresh(case)
         return case, client
