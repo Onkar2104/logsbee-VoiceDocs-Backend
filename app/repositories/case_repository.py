@@ -1,5 +1,5 @@
 from sqlalchemy import or_, exists
-from app.models.client import ClientCase, CaseAssignment
+from app.models.client import ClientCase, CaseAssignment, ClientAssignment
 
 
 class CaseRepository:
@@ -17,7 +17,10 @@ class CaseRepository:
         if client:
             query = query.filter(ClientCase.client_id == client.id)
         if user_id is not None:
-            query = query.filter(exists().where(CaseAssignment.account_id == ClientCase.account_id, CaseAssignment.case_id == ClientCase.id, CaseAssignment.user_id == user_id))
+            query = query.filter(or_(
+                exists().where(ClientAssignment.account_id == ClientCase.account_id, ClientAssignment.client_id == ClientCase.client_id, ClientAssignment.user_id == user_id),
+                exists().where(CaseAssignment.account_id == ClientCase.account_id, CaseAssignment.case_id == ClientCase.id, CaseAssignment.user_id == user_id),
+            ))
         if archived != "all":
             query = query.filter(ClientCase.is_archived.is_(archived == "archived"))
         if status:

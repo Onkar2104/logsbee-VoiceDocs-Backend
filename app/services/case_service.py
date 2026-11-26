@@ -15,14 +15,12 @@ class CaseService:
 
     @classmethod
     def get_visible(cls, db, user, case_id, permission="cases.view", lock=False):
-        account_id, user_id, admin = ClientService.require_permission(user, permission)
+        account_id, _, _ = ClientService.require_permission(user, permission)
         case = CaseRepository.get(db, account_id, case_id)
         if case is None:
             raise HTTPException(404, "Case not found.")
         # Lock parent first, matching assignment and client archive operations.
         client = ClientService.get_visible(db, user, case.client_id, permission, lock=lock)
-        if not admin and not db.query(CaseAssignment).filter_by(account_id=account_id, case_id=case.id, user_id=user_id).first():
-            raise HTTPException(404, "Case not found.")
         if lock:
             db.refresh(case)
         return case, client
