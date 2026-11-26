@@ -39,6 +39,24 @@ def candidates(db, account_id):
     return (due_report_for_account(db,account_id,1,False,365,all_rows=True)
             + due_report_for_account(db,account_id,1,True,all_rows=True))
 
+def eligible_event(db, account_id, row, channel, prefs, state, now):
+    # Only today's event or yesterday's missed event. Never backfill older events.
+    for age in (0, 1):
+        day = now.date()-timedelta(days=age)
+        if (day-row["due_date"]).days not in prefs.day_offsets:
+            continue
+        scheduled = datetime.fromisoformat(f"{day.isoformat()}T{prefs.send_time}").replace(tzinfo=IST)
+        if scheduled > now:
+            continue
+        if not state["recorded_at"] or state["recorded_at"] > scheduled or prefs.updated_at > scheduled:
+            return None
+        prefix = f'{channel}:{row["kind"]}:{row["id"]}:{row["due_date"]}:'
+        keys = [prefix+day.isoformat(),prefix+now.date().isoformat()]
+        if db.query(ReminderDelivery.id).filter(ReminderDelivery.account_id==account_id,ReminderDelivery.event_key.in_(keys)).first():
+            return None
+        return day
+    return None
+
 def process(account_id, candidate, channel):
     ready, send = CHANNELS[channel]
     with SessionLocal() as db:
@@ -51,8 +69,12 @@ def process(account_id, candidate, channel):
             return
         row = next((x for x in candidates(db,account_id) if x["kind"]==candidate["kind"] and x["id"]==candidate["id"]),None)
         state = consent_state(db,client,channel)
-        if not row or not state["granted"] or (now.date()-row["due_date"]).days not in prefs.day_offsets:
+        if not row or not state["granted"]:
             return
+        event_day = eligible_event(db,account_id,row,channel,prefs,state,now)
+        if event_day is None:
+            return
+        # Reserve today's key even for catch-up, sharing manual delivery deduplication.
         key = f'{channel}:{row["kind"]}:{row["id"]}:{row["due_date"]}:{now.date()}'
         attempt_id = uuid4()
         claimed = db.execute(insert(ReminderDelivery).values(id=attempt_id,account_id=account_id,client_id=client.id,event_key=key,recipient=state["recipient"],status="pending",created_at=datetime.now(timezone.utc)).on_conflict_do_nothing(index_elements=["account_id","event_key"])).rowcount
@@ -71,7 +93,9 @@ def process(account_id, candidate, channel):
         if (not active_admins(db,account_id) or not row or not state["granted"] or state["recipient"]!=attempt.recipient
             or not ready() or not getattr(prefs,channel+"_enabled") or current.date()!=now.date()
             or current.strftime("%H:%M") < prefs.send_time
-            or (current.date()-row["due_date"]).days not in prefs.day_offsets
+            or (event_day-row["due_date"]).days not in prefs.day_offsets
+            or prefs.updated_at > datetime.fromisoformat(f"{event_day.isoformat()}T{prefs.send_time}").replace(tzinfo=IST)
+            or not state["recorded_at"] or state["recorded_at"] > datetime.fromisoformat(f"{event_day.isoformat()}T{prefs.send_time}").replace(tzinfo=IST)
             or key != f'{channel}:{row["kind"]}:{row["id"]}:{row["due_date"]}:{current.date()}'):
             attempt.status="cancelled"
         else:
@@ -128,4 +152,6 @@ def run_once():
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
+    log.info("Reminder cycle started")
     run_once()
+    log.info("Reminder cycle finished")
