@@ -40,14 +40,14 @@ class CaseSupportingPreview:
                 field = fields.get(key)
                 if field is None:
                     raise ValueError("Undeclared or protected template field.")
-                value = normalize_value(field, raw)
                 if not is_missing(values.get(key)):
+                    value = normalize_value(field, raw)
                     if value != normalize_value(field, values[key]):
                         raise ValueError("Existing saved information cannot be overwritten through this preview.")
                     continue
                 if not key.startswith("details."):
                     raise ValueError("Complete missing client or case information in its record.")
-                values[key] = value
+                values[key] = raw
             checked = validate_values(version.field_schema, values)
             rendered = render_template(version.content_html, version.field_schema, values)
             missing = detect_missing_fields(version.content_html, version.field_schema, checked["values"])
