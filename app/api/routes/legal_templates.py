@@ -151,7 +151,7 @@ def translate(template_id: UUID, data: TemplateTranslationRequest, db: Session =
 @router.put("/{template_id}/workspace", response_model=TemplateWorkspaceResult)
 def save_workspace(template_id: UUID, data: TemplateWorkspaceSave,
                    db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
-    return WorkspaceAnalysis.save_and_analyze(db, user, template_id, **data.model_dump())
+    return WorkspaceAnalysis.save_and_activate(db, user, template_id, **data.model_dump())
 
 
 @router.post("/{template_id}/versions/{version_id}/analyze", response_model=TemplateWorkspaceResult)
