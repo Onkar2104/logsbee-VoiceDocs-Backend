@@ -1,0 +1,68 @@
+"""Store reusable workspace drafts independently of ordinary documents."""
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import func, select
+
+from app.models.legal_template import LegalTemplateVersion
+from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
+from app.services.legal_template_analysis_validation import parse_source
+from app.services.legal_template_languages import normalize_language
+
+
+class LegalTemplateWorkspace:
+    @staticmethod
+    def save_draft(db, user, template_id, *, language_code, original_content_html,
+                   formatted_content_html=None, active_content_variant="original",
+                   version_id=None):
+        """Caller owns commit/rollback. Never modify an activated or reviewed version."""
+        template = Repository.get_managed(db, user, template_id, lock=True)
+        if template.status == "archived":
+            raise HTTPException(409, "Archived templates cannot be edited.")
+        try:
+            language = normalize_language(language_code)
+            parse_source(original_content_html)
+            if formatted_content_html is not None:
+                parse_source(formatted_content_html)
+            if active_content_variant not in ("original", "formatted"):
+                raise ValueError("Invalid content variant.")
+            if active_content_variant == "formatted" and formatted_content_html is None:
+                raise ValueError("Formatted content is required.")
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid reusable template content.") from exc
+
+        if version_id is not None:
+            version = db.scalar(select(LegalTemplateVersion).where(
+                LegalTemplateVersion.template_id == template.id,
+                LegalTemplateVersion.id == version_id,
+            ).with_for_update().execution_options(populate_existing=True))
+            if version is None:
+                raise HTTPException(404, "Template version not found.")
+            if (version.activated_at is not None or version.published_at is not None
+                    or version.review_status != "draft"):
+                raise HTTPException(409, "Create a new draft to edit this version.")
+            if version.language_code != language:
+                raise HTTPException(422, "Create a new version for a different language.")
+        else:
+            latest = db.scalar(select(func.max(LegalTemplateVersion.version_number)).where(
+                LegalTemplateVersion.template_id == template.id,
+                LegalTemplateVersion.language_code == language))
+            version = LegalTemplateVersion(
+                id=uuid4(), template_id=template.id, language_code=language,
+                version_number=(latest or 0) + 1, review_status="draft")
+            db.add(version)
+
+        version.original_content_html = original_content_html
+        version.formatted_content_html = formatted_content_html
+        version.active_content_variant = active_content_variant
+        version.content_html = (formatted_content_html if active_content_variant == "formatted"
+                                else original_content_html)
+        version.field_schema = {"schema_version": 1, "fields": []}
+        version.analysis_status = "pending"
+        version.analysis_content_hash = None
+        version.analyzed_at = None
+        version.reviewed_by = None
+        version.reviewed_at = None
+        version.review_notes = None
+        db.flush()
+        return version
