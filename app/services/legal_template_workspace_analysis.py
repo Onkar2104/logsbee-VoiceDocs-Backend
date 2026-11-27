@@ -8,6 +8,7 @@ from app.models.client import utc_now
 from app.models.legal_template import LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_analysis import analyze_template
+from app.services.legal_template_activation import LegalTemplateActivation
 from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_placeholders import validate_placeholders
 
@@ -54,8 +55,9 @@ class WorkspaceAnalysis:
             source = formatted if variant == "formatted" else original
             digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
             if version.analysis_status == "completed" and version.analysis_content_hash == digest:
+                LegalTemplateActivation.activate(db, user, template_id, version_id)
                 db.commit()
-                return {"version_id": version_id, "analysis_status": "completed"}
+                return {"version_id": version_id, "analysis_status": "completed", "activated": True}
             db.commit()
         except Exception:
             db.rollback()
@@ -88,8 +90,12 @@ class WorkspaceAnalysis:
                 version.analyzed_at = utc_now()
                 version.analysis_status = "completed"
                 status = "completed"
+            if status == "completed":
+                db.flush()
+                LegalTemplateActivation.activate(db, user, template_id, version_id)
             db.commit()
-            return {"version_id": version_id, "analysis_status": status}
+            return {"version_id": version_id, "analysis_status": status,
+                    "activated": status == "completed"}
         except Exception:
             db.rollback()
             raise
