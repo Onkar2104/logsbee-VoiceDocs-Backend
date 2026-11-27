@@ -117,6 +117,25 @@ class TemplateResponse(BaseModel):
     updated_at: datetime
 
 
+class TemplateWorkspaceSave(TemplateRequest):
+    version_id: UUID | None = None
+    language_code: Language = "en"
+    original_content_html: str = Field(min_length=1, max_length=200000)
+    formatted_content_html: str | None = Field(default=None, min_length=1, max_length=200000)
+    active_content_variant: Literal["original", "formatted"] = "original"
+
+    @field_validator("language_code")
+    @classmethod
+    def language(cls, value):
+        return normalize_language(value)
+
+
+class TemplateWorkspaceResult(BaseModel):
+    version_id: UUID
+    analysis_status: Literal["pending", "completed", "failed"]
+    activated: bool
+
+
 class TemplateVersionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -128,6 +147,12 @@ class TemplateVersionResponse(BaseModel):
     review_status: ReviewStatus
     reviewed_at: datetime | None = None
     published_at: datetime | None = None
+    original_content_html: str | None = None
+    formatted_content_html: str | None = None
+    active_content_variant: Literal["original", "formatted"] = "original"
+    analysis_status: Literal["pending", "completed", "failed"] = "pending"
+    activated_at: datetime | None = None
+    analyzed_at: datetime | None = None
     created_at: datetime
 
 
