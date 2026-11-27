@@ -29,6 +29,7 @@ class CaseSupportingPreview:
                 or template.legal_category != entry["legal_category"]
                 or template.case_type != entry["case_type"]):
             raise HTTPException(422, "Supporting template does not match the case.")
+        LegalTemplateRepository.require_analysis_ready(template, version)
         schema = TemplateFieldSchema.model_validate(version.field_schema)
         fields = {f.key: f for f in schema.fields if not f.sensitive}
         safe_schema = {"schema_version": 1, "fields": [f.model_dump(mode="json") for f in fields.values()]}
