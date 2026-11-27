@@ -809,12 +809,12 @@ class DocumentFormattingService:
                 if last_transient_response is not None:
                     raise HTTPException(
                         status_code=503,
-                        detail="Gemini is temporarily overloaded. Please try again in a moment.",
+                        detail="AI formatting is temporarily unavailable. Please try again in a moment.",
                     )
                 if last_timeout_error is not None:
                     raise HTTPException(
                         status_code=503,
-                        detail="Gemini did not respond in time. Please try again in a moment.",
+                        detail="AI formatting timed out. Please try again in a moment.",
                     )
                 raise HTTPException(
                     status_code=503,
@@ -837,7 +837,7 @@ class DocumentFormattingService:
                 status_code,
             )
             if status_code == 503:
-                raise HTTPException(status_code=503, detail="Gemini is temporarily overloaded. Please try again in a moment.") from exc
+                raise HTTPException(status_code=503, detail="AI formatting is temporarily unavailable. Please try again in a moment.") from exc
             raise HTTPException(status_code=502, detail="Document formatting is temporarily unavailable. Please try again.") from exc
         try:
             structured = cls._validate_result(
