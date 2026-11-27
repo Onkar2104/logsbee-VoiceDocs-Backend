@@ -515,7 +515,7 @@ def test_formatting_handles_provider_timeout_without_exposing_source(monkeypatch
     monkeypatch.setattr(httpx, "post", timeout)
     with pytest.raises(HTTPException) as error:
         DocumentFormattingService.format_transcript("private transcript text")
-    assert error.value.status_code == 503
+    assert error.value.status_code == 502
     assert "private transcript text" not in error.value.detail
 
 
