@@ -419,6 +419,8 @@ class DocumentService:
     @classmethod
     def delete(cls, db: Session, document_id: uuid.UUID, user):
         document = cls._get_account_document(db, document_id, user)
+        if document.is_primary_case_document:
+            raise HTTPException(409, "Primary case documents cannot be moved to Trash.")
         document.is_deleted = True
         document.deleted_at = datetime.now(timezone.utc)
         document.deleted_by = uuid.UUID(user.id)
@@ -455,7 +457,7 @@ class DocumentService:
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Document is not in Trash.")
         deleted_at = document.deleted_at.replace(tzinfo=timezone.utc) if document.deleted_at and document.deleted_at.tzinfo is None else document.deleted_at
-        if deleted_at and deleted_at + __import__("datetime").timedelta(days=30) <= datetime.now(timezone.utc):
+        if not document.is_primary_case_document and deleted_at and deleted_at + __import__("datetime").timedelta(days=30) <= datetime.now(timezone.utc):
             raise HTTPException(status_code=410, detail="The 30-day restore period has expired.")
         document.is_deleted = False
         document.deleted_at = None
@@ -469,6 +471,8 @@ class DocumentService:
         document = cls._get_account_document(db, document_id, user, include_deleted=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Move the document to Trash before permanently deleting it.")
+        if document.is_primary_case_document:
+            raise HTTPException(409, "Primary case documents cannot be permanently deleted.")
         failures = cls._delete_document_drive_backups(db, document)
         if failures:
             raise HTTPException(status_code=502, detail=f"{len(failures)} Google Drive backup(s) could not be deleted. Retry permanent deletion after reconnecting Google Drive.")
@@ -584,7 +588,8 @@ class DocumentService:
         cutoff = now - __import__("datetime").timedelta(days=30)
         deleted_documents = deleted_audio = deleted_versions = 0
         documents = db.query(Document).filter(
-            Document.is_deleted.is_(True), Document.deleted_at <= cutoff
+            Document.is_deleted.is_(True), Document.deleted_at <= cutoff,
+            Document.is_primary_case_document.is_(False)
         ).all()
         for document in documents:
             failures = cls._delete_document_drive_backups(db, document)
