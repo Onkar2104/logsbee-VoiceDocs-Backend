@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from app.schemas.client import ClientPagination
+from app.schemas.legal_template import InputValue, TemplatePreviewRequest
+from app.services.legal_template_languages import normalize_language
 
 CaseStatus = Literal["pending", "active", "on_hold", "closed"]
 
@@ -48,6 +50,49 @@ class CaseCreate(CaseFields):
         return self
 
 
+class CaseTemplateSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: uuid.UUID | None = None
+    version_id: uuid.UUID | None = None
+    document_language: str = Field(default="en", min_length=2, max_length=35)
+    values: dict[str, InputValue] = Field(default_factory=dict, max_length=200)
+    mode: Literal["draft", "finalize"] = "draft"
+
+    @field_validator("document_language")
+    @classmethod
+    def language(cls, value):
+        return normalize_language(value)
+
+    @field_validator("values")
+    @classmethod
+    def limit_values(cls, values):
+        return TemplatePreviewRequest.limit_values(values)
+
+    @model_validator(mode="after")
+    def check_selection(self):
+        if self.version_id is not None and self.template_id is None:
+            raise ValueError("Template ID is required when selecting a version.")
+        return self
+
+
+class CaseCreationRequest(CaseCreate):
+    """Extended API contract; convert to CaseCreate before legacy ORM writes."""
+    template: CaseTemplateSelection | None = None
+    initial_lawyer_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def check_template_options(self):
+        if self.template is not None and not self.legal_category:
+            raise ValueError("Legal category is required for template-based creation.")
+        if len(set(self.initial_lawyer_ids)) != len(self.initial_lawyer_ids):
+            raise ValueError("Duplicate lawyer assignments are not allowed.")
+        return self
+
+    def legacy_case_data(self) -> CaseCreate:
+        return CaseCreate.model_validate(self.model_dump(
+            exclude={"template", "initial_lawyer_ids"}))
+
+
 class CaseUpdate(CaseFields):
     legal_category: str | None = Field(default=None, max_length=100)
     case_title: str | None = Field(default=None, min_length=1, max_length=255)
@@ -81,6 +126,15 @@ class CaseResponse(BaseModel):
     archived_by: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+
+
+class CaseCreationResponse(CaseResponse):
+    primary_template_version_id: uuid.UUID | None = None
+    primary_document_id: uuid.UUID | None = None
+    template_completion_status: Literal["not_applicable", "draft", "finalized"] = "not_applicable"
+    document_language: str | None = None
+    finalized_at: datetime | None = None
+    finalized_by: uuid.UUID | None = None
 
 
 class CaseListResponse(BaseModel):
