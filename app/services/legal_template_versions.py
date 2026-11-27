@@ -25,12 +25,17 @@ class LegalTemplateVersions:
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             query = query.where(LegalTemplateVersion.language_code == language)
+        latest_rows = db.execute(select(LegalTemplateVersion.language_code, func.max(LegalTemplateVersion.version_number)).where(
+            LegalTemplateVersion.template_id == template_id,
+            Repository.usable_version_predicate(Repository.get_visible(db, user, template_id, include_managed=include_managed).template_scope),
+        ).group_by(LegalTemplateVersion.language_code)).all()
+        latest = dict(latest_rows)
         total = db.scalar(select(func.count()).select_from(query.subquery()))
         items = db.scalars(query.order_by(
             LegalTemplateVersion.created_at.desc(), LegalTemplateVersion.id.desc()
         ).offset((page - 1) * page_size).limit(page_size)).all()
         pages = (total + page_size - 1) // page_size
-        return {"items": items, "pagination": {"page": page, "page_size": page_size,
+        return {"items": items, "latest_usable_versions": latest, "pagination": {"page": page, "page_size": page_size,
                 "total_records": total, "total_pages": pages,
                 "has_next": page < pages, "has_previous": page > 1}}
 
