@@ -83,6 +83,19 @@ class LegalTemplateWorkspace:
             raise HTTPException(409, "Edit the existing draft instead.")
         if source.original_content_html is None:
             raise HTTPException(409, "Legacy templates require a new reusable source.")
+        # One unfinished workspace revision per template and language.
+        # The parent lock serializes concurrent revision requests.
+        existing = db.scalar(select(LegalTemplateVersion).where(
+            LegalTemplateVersion.template_id == template.id,
+            LegalTemplateVersion.language_code == source.language_code,
+            LegalTemplateVersion.review_status == "draft",
+            LegalTemplateVersion.activated_at.is_(None),
+            LegalTemplateVersion.published_at.is_(None),
+            LegalTemplateVersion.original_content_html.is_not(None),
+        ).order_by(LegalTemplateVersion.version_number.desc()).limit(1)
+          .with_for_update().execution_options(populate_existing=True))
+        if existing is not None:
+            raise HTTPException(409, "An editable revision already exists for this language. Open it in version history.")
         return cls.save_draft(
             db, user, template_id, language_code=source.language_code,
             original_content_html=source.original_content_html,
