@@ -110,6 +110,7 @@ class CaseTemplateCompletion:
             state = cls._state(db, case, client, version, doc)
             if state["errors"] or (finalize and not state["ready_to_finalize"]):
                 raise HTTPException(422, "Resolve invalid or missing required fields first.")
+            preserved_version_id = None
             if refresh:
                 if expected_refresh_token != state["refresh_token"]:
                     raise HTTPException(409, "Document or case details changed. Reload the preview before refreshing.")
@@ -131,6 +132,7 @@ class CaseTemplateCompletion:
                         created_by=ClientService.require_permission(user, "cases.update")[1])
                     db.add(saved)
                     db.flush()
+                    preserved_version_id = saved.id
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
                 doc.backup_status = "not_backed_up"
@@ -147,6 +149,7 @@ class CaseTemplateCompletion:
             case.updated_by = ClientService.require_permission(user, "cases.update")[1]
             db.flush()
             result = cls._state(db, case, client, version, doc)
+            result["preserved_version_id"] = preserved_version_id
             ClientService.commit(db)
             return result
         except Exception:
