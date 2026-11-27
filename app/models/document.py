@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, text, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -20,9 +20,20 @@ class Document(Base):
         CheckConstraint("case_id IS NULL OR client_id IS NOT NULL", name="ck_documents_case_requires_client"),
         Index("ix_documents_account_client", "account_id", "client_id"),
         Index("ix_documents_account_case", "account_id", "case_id"),
+        CheckConstraint("source_type IN ('regular', 'template', 'blank_case')", name="ck_documents_source_type"),
+        CheckConstraint("(source_type = 'template') = (template_version_id IS NOT NULL)", name="ck_documents_template_source"),
+        CheckConstraint("source_type = 'regular' OR case_id IS NOT NULL", name="ck_documents_template_case"),
+        CheckConstraint("NOT is_primary_case_document OR (case_id IS NOT NULL AND source_type = 'template')", name="ck_documents_primary_case"),
+        Index("uq_documents_primary_case", "account_id", "case_id", unique=True, postgresql_where=text("is_primary_case_document AND NOT is_deleted")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False, default="regular", server_default="regular")
+    template_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("legal_template_versions.id", ondelete="RESTRICT"), nullable=True)
+    template_values_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    template_review_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    document_language: Mapped[str | None] = mapped_column(String(35), nullable=True)
+    is_primary_case_document: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     formatting_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="general")
     jurisdiction: Mapped[str | None] = mapped_column(String(8), nullable=True)
