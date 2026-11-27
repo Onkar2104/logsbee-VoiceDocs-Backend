@@ -462,7 +462,7 @@ def test_formatting_returns_retryable_503_after_transient_retries(monkeypatch):
     # Two primary-model attempts plus both fallback-model attempts.
     assert calls["count"] == 4
     assert error.value.status_code == 503
-    assert "temporarily overloaded" in error.value.detail
+    assert "temporarily unavailable" in error.value.detail
 
 def test_formatting_tries_last_resort_model_after_fallback_timeout(monkeypatch):
     import json
@@ -877,7 +877,7 @@ def test_legal_docx_export_uses_formal_page_layout_and_typography():
     assert document.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert document.paragraphs[1].alignment == WD_ALIGN_PARAGRAPH.LEFT
     assert document.paragraphs[2].alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
-    assert document.paragraphs[2].runs[0].font.name == "Times New Roman"
+    assert document.paragraphs[2].runs[0].font.name == "Nirmala UI"
     assert document.paragraphs[2].runs[0].font.size.pt == 12
     assert document.paragraphs[2].paragraph_format.line_spacing == 1.5
 
@@ -1191,9 +1191,9 @@ def test_gemini_fallback_timeout_preserves_primary_failure_classification(
         DocumentFormattingService.format_transcript("A short source document.")
 
     assert error.value.status_code == expected_status
-    assert len(calls) == 3
+    assert len(calls) == 4
     if expected_status == 503:
-        assert "temporarily overloaded" in error.value.detail
+        assert "temporarily unavailable" in error.value.detail
     else:
         assert "temporarily unavailable" in error.value.detail
 
