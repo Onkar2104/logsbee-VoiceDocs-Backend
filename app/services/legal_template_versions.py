@@ -76,8 +76,11 @@ class LegalTemplateVersions:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
-        if version.review_status != "draft":
+        if (version.review_status != "draft" or version.activated_at is not None
+                or version.published_at is not None):
             raise HTTPException(409, "Only draft versions can be edited.")
+        if version.original_content_html is not None:
+            raise HTTPException(409, "Use the template workspace to edit this draft.")
         language, schema = cls._validated(data)
         if language != version.language_code:
             raise HTTPException(422, "Create a new version for a different language.")
