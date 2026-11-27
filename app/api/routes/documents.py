@@ -543,7 +543,8 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
             if can_manage and not case.is_archived and not client.is_archived:
                 try:
                     CaseService.get_visible(db, user, case.id, "cases.update")
-                    metadata["can_complete_case"] = True
+                    ClientService.get_visible(db, user, client.id, "clients.view")
+                    metadata["can_complete_case"] = case.primary_template_version_id is not None and case.primary_template_version_id == document.template_version_id
                 except HTTPException as exc:
                     if exc.status_code not in (403, 404):
                         raise
