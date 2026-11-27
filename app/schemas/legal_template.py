@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
 from app.schemas.client import ClientPagination
-from app.schemas.legal_template_fields import TemplateFieldSchema
+from app.schemas.legal_template_fields import TemplateField, TemplateFieldSchema
 from app.services.legal_template_languages import normalize_language
 from app.services.legal_template_placeholders import validate_placeholders
 
@@ -150,3 +150,12 @@ class TemplatePreviewResponse(BaseModel):
     errors: dict[str, str] = Field(default_factory=dict)
     missing_required: list[str] = Field(default_factory=list)
     ready_to_finalize: bool = False
+    available_fields: list[TemplateField] = Field(default_factory=list)
+    missing_required_fields: list[TemplateField] = Field(default_factory=list)
+    missing_optional_fields: list[TemplateField] = Field(default_factory=list)
+    total_fields: int = 0
+    available_count: int = 0
+    missing_required_count: int = 0
+    missing_optional_count: int = 0
+    required_fields_present: bool = False
+    values: dict[str, InputValue] = Field(default_factory=dict)
