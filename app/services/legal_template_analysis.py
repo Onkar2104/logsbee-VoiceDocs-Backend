@@ -5,6 +5,7 @@ import logging
 
 import httpx
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.schemas.legal_template_fields import PROFILE_FIELDS, CASE_FIELDS
@@ -41,6 +42,8 @@ def analyze_template(html: str, language: str):
         "For a blank label ending in a colon, insert after the colon, not before it. "
         "Each field has key, label in document language, field_type, required, sensitive:false. "
         "Allowed types: text, textarea, date, integer, decimal, boolean, address. "
+        "For known client and case keys use exactly the supplied field type. "
+        "Use only the specified JSON properties, no extra properties. "
         "Do not identify sensitive identifiers, invent facts or change legal wording. "
         "Every field must have an insertion. Reuse keys for repeated occurrences of the same fact."
     )
@@ -48,17 +51,17 @@ def analyze_template(html: str, language: str):
         "systemInstruction": {"parts": [{"text": instruction}]},
         "contents": [{"role": "user", "parts": [{"text": json.dumps({
             "language": language, "client_fields": PROFILE_FIELDS, "case_fields": CASE_FIELDS,
-            "source_html": html, "text_nodes": source.nodes}, ensure_ascii=False)}]}],
+            "text_nodes": source.nodes}, ensure_ascii=False)}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
-    attempts = (GEMINI_MODEL, GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite")
+    attempts = ("gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_MODEL)
     last_status = 502
     for index, model in enumerate(attempts):
         try:
             response = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
-                json=payload, timeout=httpx.Timeout(25.0, connect=5.0))
+                json=payload, timeout=httpx.Timeout(12.0, connect=3.0))
             response.raise_for_status()
             raw = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
             result = compile_analysis(html, raw)
@@ -69,6 +72,11 @@ def analyze_template(html: str, language: str):
             last_status = 503 if status in (429, 503) else 502
             if status not in (408, 429, 500, 502, 503, 504):
                 break
+        except ValidationError as exc:
+            # Never log input values, labels, template text or provider output.
+            logger.warning("Template analysis attempt %s schema errors: %s",
+                           index + 1, [error["type"] for error in exc.errors(include_input=False)])
+            last_status = 502
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Template analysis attempt %s failed: %s", index + 1, type(exc).__name__)
             last_status = 502
