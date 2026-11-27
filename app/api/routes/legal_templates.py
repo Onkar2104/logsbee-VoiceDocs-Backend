@@ -1,7 +1,7 @@
 from uuid import UUID
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies.current_user import get_current_user
@@ -12,7 +12,7 @@ from app.schemas.legal_template import (
     TemplatePreviewRequest, TemplateTranslationRequest, TemplateResponse,
     TemplateVersionResponse, TemplateListResponse, TemplateVersionListResponse,
     TemplateSelectionResponse, TemplatePreviewResponse,
-    TemplateWorkspaceSave, TemplateWorkspaceResult,
+    TemplateWorkspaceSave, TemplateWorkspaceResult, TemplateFormatRequest, TemplateFormatResponse,
 )
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_service import LegalTemplateService as Service
@@ -23,6 +23,7 @@ from app.services.legal_template_preview import LegalTemplatePreview as Preview
 from app.services.legal_template_translation import LegalTemplateTranslation as Translation
 
 from app.services.legal_template_workspace_analysis import WorkspaceAnalysis
+from app.services.legal_template_formatting import format_template_content
 
 router = APIRouter(prefix="/templates", tags=["Legal Templates"])
 
@@ -165,3 +166,14 @@ def workspace_status(template_id: UUID, version_id: UUID,
     version = Repository.get_version(db, user, template_id, version_id, include_managed=True)
     return {"version_id": version.id, "analysis_status": version.analysis_status,
             "activated": version.activated_at is not None}
+
+
+@router.post("/{template_id}/format", response_model=TemplateFormatResponse)
+def format_template(template_id: UUID, data: TemplateFormatRequest,
+                    db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    template = Repository.get_managed(db, user, template_id)
+    if template.status == "archived":
+        raise HTTPException(409, "Archived templates cannot be formatted.")
+    # Release the read transaction before the external formatting request.
+    db.rollback()
+    return {"formatted_content_html": format_template_content(data.original_content_html)}
