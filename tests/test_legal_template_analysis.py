@@ -11,6 +11,11 @@ from app.services.legal_template_analysis_validation import compile_analysis
 from app.services.legal_template_rendering import render_template
 
 
+@pytest.fixture(autouse=True)
+def disable_retry_sleep(monkeypatch):
+    monkeypatch.setattr(analysis.time, "sleep", lambda _: None)
+
+
 def plan(label, key="client.full_name", **kwargs):
     field = {"key": key, "label": label, "field_type": "text", "required": True}
     field.update(kwargs)
@@ -81,7 +86,7 @@ def test_protected_or_invalid_fields(data):
 
 
 def test_mocked_ai_success(monkeypatch):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     def post(url, **kwargs):
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
@@ -91,9 +96,9 @@ def test_mocked_ai_success(monkeypatch):
     assert len(result["analysis_content_hash"]) == 64
 
 
-@pytest.mark.parametrize("status,expected", [(429, 503), (500, 502)])
+@pytest.mark.parametrize("status,expected", [(429, 429), (500, 502)])
 def test_ai_http_failure(monkeypatch, status, expected):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     monkeypatch.setattr(analysis.httpx, "post", lambda url, **kw:
                         httpx.Response(status, request=httpx.Request("POST", url)))
     with pytest.raises(HTTPException) as exc:
@@ -102,17 +107,17 @@ def test_ai_http_failure(monkeypatch, status, expected):
 
 
 def test_ai_timeout(monkeypatch):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     def post(*args, **kwargs):
         raise httpx.ReadTimeout("timeout")
     monkeypatch.setattr(analysis.httpx, "post", post)
     with pytest.raises(HTTPException) as exc:
         analysis.analyze_template("<p>Name:</p>", "en")
-    assert exc.value.status_code == 502
+    assert exc.value.status_code == 504
 
 
 def test_ai_invalid_response(monkeypatch):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     monkeypatch.setattr(analysis.httpx, "post", lambda url, **kw:
                         httpx.Response(200, request=httpx.Request("POST", url), json={}))
     with pytest.raises(HTTPException) as exc:
@@ -129,7 +134,7 @@ def test_missing_api_key(monkeypatch):
 
 @pytest.mark.parametrize("failures", [0, 1, 2])
 def test_ai_fallback_success(monkeypatch, failures):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     calls = []
     def post(url, **kwargs):
         calls.append(url)
@@ -146,9 +151,9 @@ def test_ai_fallback_success(monkeypatch, failures):
     assert all(f"/{model}:generateContent" in url for model, url in zip(expected, calls))
 
 
-@pytest.mark.parametrize("status,count,expected", [(503, 3, 503), (403, 1, 502)])
+@pytest.mark.parametrize("status,count,expected", [(503, 3, 503), (403, 1, 502), (429, 1, 429)])
 def test_ai_bounded_attempts(monkeypatch, status, count, expected):
-    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test", document_ai_timeout_seconds=180, document_ai_fallback_timeout_seconds=60))
     calls = []
     def post(url, **kwargs):
         calls.append(url)
@@ -191,3 +196,30 @@ def test_localized_label_preserved():
                                    field_type="date"))
     assert result["field_schema"]["fields"][0]["label"] == "विवाहाची तारीख:"
     assert result["field_schema"]["fields"][0]["field_type"] == "date"
+
+
+def test_configured_timeouts_and_timeout_fallback(monkeypatch):
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(
+        gemini_api_key="test", document_ai_timeout_seconds=90,
+        document_ai_fallback_timeout_seconds=25))
+    timeouts = []
+    delays = []
+    monkeypatch.setattr(analysis.time, "sleep", delays.append)
+
+    def post(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        if len(timeouts) == 1:
+            raise httpx.ReadTimeout("timeout")
+        if len(timeouts) == 2:
+            return httpx.Response(503, request=httpx.Request("POST", url))
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
+
+    monkeypatch.setattr(analysis.httpx, "post", post)
+    result = analysis.analyze_template("<p>Name:</p>", "en")
+    assert "{{client.full_name}}" in result["content_html"]
+    assert [timeout.read for timeout in timeouts] == [90, 25, 25]
+    assert all(timeout.connect == 15 for timeout in timeouts)
+    assert len(delays) == 2
+    assert 1 <= delays[0] <= 1.5
+    assert 2 <= delays[1] <= 2.5
