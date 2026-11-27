@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies.current_user import get_current_user, get_access_token
 from app.db.session import get_db
-from app.schemas.case import CaseCreate, CaseUpdate, CaseResponse, CaseListResponse, CaseStatus
+from app.schemas.case import CaseCreationRequest, CaseCreationResponse, CaseUpdate, CaseResponse, CaseListResponse, CaseStatus
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.case_service import CaseService
 
@@ -25,10 +25,21 @@ def all_cases(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10
 
 
 
-@router.post("/clients/{client_id}/cases", response_model=CaseResponse, status_code=201)
-def create_case(client_id: uuid.UUID, data: CaseCreate, db: Session = Depends(get_db),
-                user: LogsbeeUserContext = Depends(get_current_user)):
-    return CaseService.create(db, user, client_id, data)
+@router.post("/clients/{client_id}/cases", response_model=CaseCreationResponse, status_code=201)
+def create_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = Depends(get_db),
+                user: LogsbeeUserContext = Depends(get_current_user),
+                access_token: str = Depends(get_access_token)):
+    from app.services.atomic_case_creation import AtomicCaseCreation
+    return AtomicCaseCreation.create(db, user, client_id, data, access_token)
+
+
+@router.post("/clients/{client_id}/cases/template-preview")
+def preview_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = Depends(get_db),
+                 user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_creation_preview import CaseCreationPreview
+    from app.services.client_service import ClientService
+    ClientService.get_visible(db, user, client_id, "clients.view")
+    return CaseCreationPreview.prepare(db, user, client_id, data)
 
 
 @router.get("/clients/{client_id}/cases", response_model=CaseListResponse)
