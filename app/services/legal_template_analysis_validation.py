@@ -8,6 +8,14 @@ from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders, safe_start_tag
 
 
+# Narrow aliases for unambiguous facts observed in multilingual testing.
+FIELD_ALIASES = {
+    "details.date_of_marriage": "details.marriage_date",
+    "details.grounds_for_divorce": "details.divorce_grounds",
+    "details.divorce_reasons": "details.divorce_grounds",
+}
+
+
 class Insertion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     node: StrictInt = Field(ge=0)
@@ -53,17 +61,31 @@ def parse_source(html):
 def compile_analysis(html, raw_plan):
     source = parse_source(html)
     plan = AnalysisPlan.model_validate(raw_plan)
-    fields = {f.key: f for f in plan.field_schema.fields}
+    normalized = {}
+    for field in plan.field_schema.fields:
+        key = FIELD_ALIASES.get(field.key, field.key)
+        if key in normalized:
+            raise ValueError("Ambiguous canonical field collision.")
+        normalized[key] = field.model_copy(update={"key": key})
+    plan.field_schema = TemplateFieldSchema.model_validate({
+        "schema_version": 1,
+        "fields": [field.model_dump() for field in normalized.values()],
+    })
+    fields = normalized
     if any(f.sensitive for f in fields.values()):
         raise ValueError("Sensitive fields are not supported.")
     locations = set()
     edits = {}
     for item in plan.insertions:
+        item = item.model_copy(update={"key": FIELD_ALIASES.get(item.key, item.key)})
         if item.key not in fields or item.node >= len(source.nodes):
             raise ValueError("Invalid insertion reference.")
         node = source.nodes[item.node]
         if item.offset > len(node):
             raise ValueError("Invalid insertion offset.")
+        # Move a slot immediately before a terminal colon to after it.
+        if node[item.offset:].strip() in (":", "："):
+            item = item.model_copy(update={"offset": len(node.rstrip())})
         location = (item.node, item.offset)
         if location in locations:
             raise ValueError("Overlapping insertion locations.")
