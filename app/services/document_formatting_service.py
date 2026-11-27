@@ -520,6 +520,7 @@ class DocumentFormattingService:
         document_mode: str = "format",
         document_title: str = "",
         additional_legal_details: dict | None = None,
+        template_improvement: bool = False,
     ) -> tuple[dict, str]:
         source = (transcript or "").strip()
         if not source:
