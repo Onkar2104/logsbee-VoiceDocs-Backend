@@ -47,7 +47,7 @@ class CaseTemplateSelectionService:
             LegalTemplateVersion.template_id == template.id,
             LegalTemplate.status == "published",
             LegalTemplateVersion.language_code == selection.document_language,
-            Repository.approved_version_predicate(),
+            Repository.usable_version_predicate(LegalTemplate.template_scope),
         )
         if selection.version_id is not None:
             query = query.where(LegalTemplateVersion.id == selection.version_id)
