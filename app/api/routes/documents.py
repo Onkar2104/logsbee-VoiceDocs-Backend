@@ -428,12 +428,13 @@ def list_documents(
     search: str | None = Query(default=None, max_length=200),
     legal_category: str | None = Query(default=None, max_length=80),
     document_type: str | None = Query(default=None, max_length=100),
+    case_id: uuid.UUID | None = Query(default=None),
     db: Session = Depends(get_db),
     user: LogsbeeUserContext = Depends(get_current_user),
     token: str = Depends(get_access_token),
 ):
     return DocumentService.list_for_user(
-        db, user, token, scope, page, page_size, search, legal_category, document_type
+        db, user, token, scope, page, page_size, search, legal_category, document_type, case_id
     )
 
 
