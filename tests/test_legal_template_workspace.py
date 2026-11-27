@@ -242,3 +242,83 @@ def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, var
     assert version.content_html == selected
     assert template.status == "published"
     analysis.analyze_template.assert_called_once_with(selected, "en")
+
+
+@pytest.mark.parametrize("variant", ["original", "formatted"])
+def test_save_and_activate_never_calls_ai(monkeypatch, variant):
+    template = SimpleNamespace(id=uuid4(), status="draft", template_scope="custom")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    provider = Mock(side_effect=AssertionError("AI must not run during save"))
+    monkeypatch.setattr(analysis, "analyze_template", provider)
+    db = Mock()
+    db.scalar.side_effect = lambda statement: db.add.call_args.args[0] if db.add.called else None
+    formatted = "<h1>Name:</h1>"
+    result = WorkspaceAnalysis.save_and_activate(
+        db, None, template.id, language_code="en",
+        original_content_html=SOURCE, formatted_content_html=formatted,
+        active_content_variant=variant)
+    version = db.add.call_args.args[0]
+    assert result == {"version_id": version.id, "analysis_status": "pending", "activated": True}
+    assert version.original_content_html == SOURCE
+    assert version.formatted_content_html == formatted
+    assert version.content_html == (formatted if variant == "formatted" else SOURCE)
+    assert version.field_schema == {"schema_version": 1, "fields": []}
+    assert version.analysis_content_hash is None
+    assert version.analyzed_at is None
+    assert template.status == "published"
+    assert Repository.is_usable_version(template, version)
+    assert not Repository.is_usable_version(SimpleNamespace(template_scope="system"), version)
+    with pytest.raises(HTTPException) as exc:
+        Repository.require_analysis_ready(template, version)
+    assert exc.value.status_code == 409
+    provider.assert_not_called()
+    db.add.assert_called_once()
+    db.commit.assert_called_once()
+    db.rollback.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [403, 404, 409])
+def test_save_and_activate_access_failure_rolls_back(monkeypatch, status):
+    monkeypatch.setattr(Repository, "get_managed", Mock(side_effect=HTTPException(status)))
+    provider = Mock()
+    monkeypatch.setattr(analysis, "analyze_template", provider)
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        WorkspaceAnalysis.save_and_activate(db, None, uuid4(),
+            language_code="en", original_content_html=SOURCE)
+    assert exc.value.status_code == status
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+    db.add.assert_not_called()
+    provider.assert_not_called()
+
+
+def test_save_and_activate_activation_failure_rolls_back(monkeypatch):
+    monkeypatch.setattr(LegalTemplateWorkspace, "save_draft", Mock(return_value=draft()))
+    monkeypatch.setattr(LegalTemplateActivation, "activate", Mock(side_effect=HTTPException(422)))
+    db = Mock()
+    with pytest.raises(HTTPException):
+        WorkspaceAnalysis.save_and_activate(db, None, uuid4(),
+            language_code="en", original_content_html=SOURCE)
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+
+
+def test_analyzed_custom_version_remains_ready():
+    template = SimpleNamespace(template_scope="custom")
+    version = draft(activated_at=object(), analysis_status="completed",
+                    analysis_content_hash=DIGEST, analyzed_at=object())
+    assert Repository.is_usable_version(template, version)
+    Repository.require_analysis_ready(template, version)
+
+
+def test_save_archived_template_rejected(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="archived")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        WorkspaceAnalysis.save_and_activate(db, None, template.id,
+            language_code="en", original_content_html=SOURCE)
+    assert exc.value.status_code == 409
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
