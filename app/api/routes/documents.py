@@ -127,7 +127,13 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_mode = "draft"
 
     metadata_keys = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
-    if metadata_keys.intersection(payload):
+    template_improvement = document.source_type == "template"
+    if template_improvement:
+        if drafting_mode or document_mode != "format" or payload.get("legal_draft_details"):
+            raise HTTPException(422, "Template documents support formatting-only improvement.")
+        if any(key in payload and payload[key] != getattr(document, key) for key in metadata_keys):
+            raise HTTPException(409, "Template legal classification is fixed.")
+    if metadata_keys.intersection(payload) and not template_improvement:
         candidate = {
             "formatting_mode": payload.get("formatting_mode", document.formatting_mode),
             "jurisdiction": payload.get("jurisdiction", document.jurisdiction),
@@ -149,6 +155,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         db.refresh(document)
 
     source = DocumentService._with_content(db, document).content
+    source_identity = (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id)
+    original_source = source
     images = {}
     if re.search(r"</?(?:p|div|h[1-6]|ul|ol|li|br|strong|b|em|i|u|s|blockquote|a|img)\b", source, re.IGNORECASE):
         source, images = DocumentFormattingService.prepare_source_with_image_placeholders(source)
@@ -181,10 +189,19 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_mode=document_mode,
         document_title=document.title,
         additional_legal_details=clean_legal_draft_details,
+        template_improvement=template_improvement,
     )
     if images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
+    if template_improvement:
+        db.refresh(document)
+        if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
+            raise HTTPException(409, "Document changed during improvement. Please try again.")
+        _, before = sanitize_editor_html(original_source)
+        _, after = sanitize_editor_html(html)
+        if re.sub(r"\s+", " ", before).strip() != re.sub(r"\s+", " ", after).strip():
+            raise HTTPException(422, "Improvement changed source wording. Original document retained.")
     latest = db.query(DocumentFormatVersion).filter(
         DocumentFormatVersion.document_id == document.id
     ).order_by(DocumentFormatVersion.version_number.desc()).first()
@@ -197,6 +214,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
             "formatting_mode": "legal",
             "drafting_mode": drafting_mode,
             "document_mode": document_mode,
+            "source": "template_improvement" if template_improvement else "ai_format",
             **legal_context,
         } if legal_context else {
             "formatting_mode": "general",
