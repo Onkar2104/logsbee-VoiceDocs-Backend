@@ -245,10 +245,10 @@ def test_format_edit_permissions_allow_owner_account_admin_and_approved_share(mo
     document = SimpleNamespace(owner_user_id=owner_id, id=uuid4())
     db = object()
 
-    owner = SimpleNamespace(id=str(owner_id), role=SimpleNamespace(name="user"))
-    account_admin = SimpleNamespace(id=str(admin_id), role=SimpleNamespace(name="admin"))
-    approved_editor = SimpleNamespace(id=str(editor_id), role=SimpleNamespace(name="user"))
-    view_only = SimpleNamespace(id=str(viewer_id), role=SimpleNamespace(name="user"))
+    owner = SimpleNamespace(id=str(owner_id), role=SimpleNamespace(name="user", is_system_role=True))
+    account_admin = SimpleNamespace(id=str(admin_id), role=SimpleNamespace(name="admin", is_system_role=True))
+    approved_editor = SimpleNamespace(id=str(editor_id), role=SimpleNamespace(name="user", is_system_role=True))
+    view_only = SimpleNamespace(id=str(viewer_id), role=SimpleNamespace(name="user", is_system_role=True))
 
     shares = {
         editor_id: SimpleNamespace(edit_request_status="approved"),
@@ -278,7 +278,7 @@ def test_super_admin_role_is_not_treated_as_account_admin():
     from app.services.document_service import DocumentService
 
     document = SimpleNamespace(owner_user_id=uuid4())
-    super_admin = SimpleNamespace(id=str(uuid4()), role=SimpleNamespace(name="Super admin"))
+    super_admin = SimpleNamespace(id=str(uuid4()), role=SimpleNamespace(name="Super admin", is_system_role=True))
     assert DocumentService._can_manage(document, super_admin) is False
 
 
