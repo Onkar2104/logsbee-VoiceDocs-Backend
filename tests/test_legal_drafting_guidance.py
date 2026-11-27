@@ -29,7 +29,7 @@ def test_drafting_guidance_does_not_turn_missing_facts_into_assumptions():
     guidance = get_legal_drafting_guidance(context)
 
     assert "Do not invent or assume names" in guidance
-    assert "response period only when supplied" in guidance
+    assert "response period only as supplied" in guidance
     assert "Do not state that the notice was served if only dispatch is supplied" in guidance
 
 
