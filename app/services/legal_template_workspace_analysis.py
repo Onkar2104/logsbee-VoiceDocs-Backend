@@ -15,7 +15,7 @@ from app.services.legal_template_placeholders import validate_placeholders
 
 class WorkspaceAnalysis:
     @staticmethod
-    def _load(db, user, template_id, version_id):
+    def _load(db, user, template_id, version_id, *, allow_activated=False):
         template = Repository.get_managed(db, user, template_id, lock=True)
         version = db.scalar(select(LegalTemplateVersion).where(
             LegalTemplateVersion.template_id == template.id,
@@ -23,7 +23,7 @@ class WorkspaceAnalysis:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
-        if (template.status == "archived" or version.activated_at is not None
+        if (template.status == "archived" or (version.activated_at is not None and not allow_activated)
                 or version.published_at is not None or version.review_status != "draft"
                 or version.original_content_html is None):
             raise HTTPException(409, "Template workspace draft is not editable.")
@@ -49,7 +49,7 @@ class WorkspaceAnalysis:
     def analyze_saved(cls, db, user, template_id, version_id):
         """Own transaction boundaries; use a dedicated request session."""
         try:
-            version = cls._load(db, user, template_id, version_id)
+            version = cls._load(db, user, template_id, version_id, allow_activated=True)
             snapshot = cls._snapshot(version)
             language, original, formatted, variant = snapshot
             source = formatted if variant == "formatted" else original
