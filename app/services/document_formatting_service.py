@@ -731,6 +731,7 @@ class DocumentFormattingService:
             response_model = GEMINI_MODEL
             last_transient_response = None
             last_timeout_error = None
+            primary_failure_status = None
 
             model_attempts = [(GEMINI_MODEL, primary_timeout, 2)]
             model_attempts.extend(
@@ -759,6 +760,8 @@ class DocumentFormattingService:
                         )
                     except httpx.TimeoutException as exc:
                         last_timeout_error = exc
+                        if model_index == 0 and primary_failure_status is None:
+                            primary_failure_status = 502
                         elapsed_ms = int((time.monotonic() - started_at) * 1000)
                         logger.warning(
                             "Gemini request timed out (model=%s, attempt=%s, elapsed_ms=%s)",
@@ -780,6 +783,8 @@ class DocumentFormattingService:
 
                     if candidate_response.status_code in transient_statuses:
                         last_transient_response = candidate_response
+                        if model_index == 0 and primary_failure_status is None:
+                            primary_failure_status = 503
                         retry_after = candidate_response.headers.get("Retry-After")
                         logger.warning(
                             "Gemini returned a transient provider error (model=%s, status=%s, attempt=%s, elapsed_ms=%s, retry_after=%s)",
@@ -806,14 +811,14 @@ class DocumentFormattingService:
 
             if response is None:
                 # A final provider 5xx is more actionable than a preceding timeout.
-                if last_transient_response is not None:
+                if primary_failure_status == 503 or (primary_failure_status is None and last_transient_response is not None):
                     raise HTTPException(
                         status_code=503,
                         detail="AI formatting is temporarily unavailable. Please try again in a moment.",
                     )
                 if last_timeout_error is not None:
                     raise HTTPException(
-                        status_code=503,
+                        status_code=502,
                         detail="AI formatting timed out. Please try again in a moment.",
                     )
                 raise HTTPException(
@@ -882,10 +887,10 @@ class DocumentFormattingService:
                     )
                 )
                 retry_response = httpx.post(
-                    url,
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{response_model}:generateContent",
                     headers=headers,
                     json=retry_payload,
-                    timeout=timeout,
+                    timeout=primary_timeout if response_model == GEMINI_MODEL else fallback_timeout,
                 )
                 retry_response.raise_for_status()
                 retry_data = retry_response.json()
