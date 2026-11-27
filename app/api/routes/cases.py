@@ -133,3 +133,41 @@ def remove_lawyer(case_id: uuid.UUID, user_id: uuid.UUID,
     db.query(CaseAssignment).filter_by(account_id=case.account_id, case_id=case.id, user_id=user_id).delete()
     ClientService.commit(db)
     return Response(status_code=204)
+
+
+from pydantic import BaseModel, ConfigDict, Field
+from app.schemas.legal_template import InputValue
+
+
+class CaseTemplateDetailsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    values: dict[str, InputValue] = Field(max_length=200)
+
+
+@router.get("/cases/{case_id}/template-details")
+def get_template_details(case_id: uuid.UUID, db: Session = Depends(get_db),
+                         user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.inspect(db, user, case_id)
+
+
+@router.patch("/cases/{case_id}/template-details")
+def update_template_details(case_id: uuid.UUID, data: CaseTemplateDetailsUpdate,
+                            db: Session = Depends(get_db),
+                            user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.update(db, user, case_id, data.values)
+
+
+@router.post("/cases/{case_id}/template-refresh")
+def refresh_template_document(case_id: uuid.UUID, db: Session = Depends(get_db),
+                              user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.complete(db, user, case_id, refresh=True)
+
+
+@router.post("/cases/{case_id}/finalize")
+def finalize_case(case_id: uuid.UUID, db: Session = Depends(get_db),
+                  user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.complete(db, user, case_id, finalize=True)
