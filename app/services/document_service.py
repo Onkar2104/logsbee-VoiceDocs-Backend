@@ -347,6 +347,10 @@ class DocumentService:
 
     @classmethod
     def update(cls, db: Session, document_id: uuid.UUID, data: DocumentUpdate, user):
+        account_id = cls._require_account(user)
+        document = db.query(Document).filter(Document.id == document_id, Document.account_id == account_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+        if document is None:
+            raise HTTPException(404, "Document not found.")
         document = cls._get_visible_document(db, document_id, user)
         if not cls._can_manage(document, user):
             share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
@@ -374,6 +378,8 @@ class DocumentService:
         content = changes.get("content")
         if content is None:
             content = cls._with_content(db, document).content
+        for key in metadata_fields.intersection(changes):
+            setattr(document, key, changes[key])
         document.title = title
         document.content = content
         document.backup_status = "not_backed_up"
