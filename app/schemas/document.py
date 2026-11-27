@@ -50,6 +50,19 @@ class DocumentResponse(BaseModel):
     shared_by_user_id: uuid.UUID | None = None
     shared_by_name: str | None = None
     can_edit: bool = False
+    source_type: str = "regular"
+    template_version_id: uuid.UUID | None = None
+    template_review_status: str | None = None
+    document_language: str | None = None
+    is_primary_case_document: bool = False
+    can_delete: bool = False
+    can_manage_association: bool = False
+    association_hidden: bool = False
+    client_id: uuid.UUID | None = None
+    case_id: uuid.UUID | None = None
+    case_title: str | None = None
+    template_completion_status: str | None = None
+    can_complete_case: bool = False
 
 
 class DocumentShareCreate(BaseModel):
