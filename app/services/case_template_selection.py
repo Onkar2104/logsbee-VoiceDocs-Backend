@@ -57,6 +57,7 @@ class CaseTemplateSelectionService:
         version = db.scalar(query)
         if version is None:
             raise HTTPException(404, "Approved template version not found in the requested language.")
+        Repository.require_analysis_ready(template, version)
         try:
             validate_placeholders(version.content_html, version.field_schema)
         except ValueError as exc:
