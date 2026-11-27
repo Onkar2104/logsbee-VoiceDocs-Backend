@@ -2,7 +2,7 @@
 import argparse
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models.client import utc_now
@@ -41,7 +41,7 @@ def seed_system_templates(db, drafts=None):
             status="draft", created_at=now, updated_at=now,
         ).on_conflict_do_nothing(
             index_elements=[LegalTemplate.template_key],
-            index_where=LegalTemplate.template_scope == "system",
+            index_where=text("template_scope = 'system'"),
         ).returning(LegalTemplate.id)
         template_id = db.execute(statement).scalar_one_or_none()
         if template_id is None:
