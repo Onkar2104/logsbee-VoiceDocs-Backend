@@ -22,8 +22,6 @@ class LegalTemplatePreview:
                                          include_managed=include_managed)
         if template.status == "archived":
             raise HTTPException(409, "Archived templates cannot be used for new previews.")
-        if data.client_id is not None or data.case_id is not None:
-            Repository.require_analysis_ready(template, version)
         schema = TemplateFieldSchema.model_validate(version.field_schema)
         fields = {field.key: field for field in schema.fields}
         client = case = None
@@ -42,6 +40,7 @@ class LegalTemplatePreview:
             client = ClientService.get_visible(db, user, data.client_id, "clients.view")
         if client is not None:
             CaseService.require_active(client)
+            Repository.require_analysis_ready(template, version)
         # Never resolve protected fields into a normal preview.
         safe_schema = {"schema_version": 1, "fields": [
             field.model_dump(mode="json") for field in schema.fields if not field.sensitive
