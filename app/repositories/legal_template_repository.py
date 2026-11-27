@@ -15,10 +15,29 @@ class LegalTemplateRepository:
                     LegalTemplateVersion.published_at.is_not(None))
 
     @classmethod
+    def usable_version_predicate(cls, scope):
+        return or_(cls.approved_version_predicate(),
+                   and_(scope == "custom",
+                        LegalTemplateVersion.activated_at.is_not(None),
+                        LegalTemplateVersion.analysis_status == "completed",
+                        LegalTemplateVersion.analysis_content_hash.is_not(None),
+                        LegalTemplateVersion.analyzed_at.is_not(None),
+                        LegalTemplateVersion.original_content_html.is_not(None)))
+
+    @staticmethod
+    def is_usable_version(template, version):
+        return bool(
+            (version.review_status == "approved" and version.reviewed_by
+             and version.reviewed_at and version.published_at)
+            or (template.template_scope == "custom" and version.activated_at
+                and version.analysis_status == "completed" and version.analysis_content_hash
+                and version.analyzed_at and version.original_content_html is not None))
+
+    @classmethod
     def usable_predicate(cls, account_id):
         approved = select(LegalTemplateVersion.id).where(
             LegalTemplateVersion.template_id == LegalTemplate.id,
-            cls.approved_version_predicate(),
+            cls.usable_version_predicate(LegalTemplate.template_scope),
         ).correlate(LegalTemplate).exists()
         return and_(LegalTemplate.status == "published", approved,
                     or_(and_(LegalTemplate.template_scope == "system",
@@ -72,7 +91,7 @@ class LegalTemplateRepository:
         query = select(LegalTemplateVersion).where(
             LegalTemplateVersion.template_id == template.id)
         if not (include_managed and template.template_scope == "custom"):
-            query = query.where(cls.approved_version_predicate())
+            query = query.where(cls.usable_version_predicate(template.template_scope))
         return query
 
     @classmethod
