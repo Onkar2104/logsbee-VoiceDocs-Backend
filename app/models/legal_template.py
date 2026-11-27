@@ -20,6 +20,8 @@ class LegalTemplate(Base):
         Index("uq_system_primary_template", "jurisdiction", "legal_category", "case_type", unique=True, postgresql_where=text("template_scope = 'system' AND template_kind = 'primary'")),
         Index("uq_system_template_key", "template_key", unique=True, postgresql_where=text("template_scope = 'system'")),
         UniqueConstraint("account_id", "template_key", name="uq_account_template_key"),
+        Index("ix_template_account_scope_created", "account_id", "template_scope", "created_at", "id"),
+        Index("ix_template_category_type_kind", "legal_category", "case_type", "template_kind"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -42,6 +44,7 @@ class LegalTemplateVersion(Base):
     __tablename__ = "legal_template_versions"
     __table_args__ = (
         UniqueConstraint("template_id", "language_code", "version_number", name="uq_template_language_version"),
+        Index("ix_template_published_language_version", "template_id", "language_code", "version_number", postgresql_where=text("published_at IS NOT NULL")),
         CheckConstraint("published_at IS NULL OR (review_status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)", name="ck_template_version_publication"),
         CheckConstraint("version_number > 0", name="ck_template_version_positive"),
         CheckConstraint("review_status IN ('draft', 'pending_review', 'approved')", name="ck_template_review_status"),
