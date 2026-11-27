@@ -127,6 +127,7 @@ class TemplateVersionResponse(BaseModel):
     field_schema: TemplateFieldSchema
     review_status: ReviewStatus
     reviewed_at: datetime | None = None
+    published_at: datetime | None = None
     created_at: datetime
 
 
