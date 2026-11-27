@@ -1,5 +1,6 @@
 """Complete pinned case templates without silently replacing document edits."""
 import json
+from hashlib import sha256
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -74,7 +75,8 @@ class CaseTemplateCompletion:
             original = render_template(version.content_html, version.field_schema, previous)["content_html"] if isinstance(previous, dict) else None
         except (ValueError, TypeError):
             previous, original = None, None
-        return {**rendered, **detect_missing_fields(version.content_html, version.field_schema, checked["values"]),
+        refresh_token = sha256(json.dumps([str(doc.id), str(version.id), doc.content, doc.template_values_snapshot, snapshot, rendered["content_html"]], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        return {"refresh_token": refresh_token, **rendered, **detect_missing_fields(version.content_html, version.field_schema, checked["values"]),
                 "values": snapshot, "case_id": case.id, "primary_document_id": doc.id,
                 "template_completion_status": case.template_completion_status,
                 "refresh_required": previous != snapshot,
@@ -101,15 +103,19 @@ class CaseTemplateCompletion:
             raise
 
     @classmethod
-    def complete(cls, db, user, case_id, *, refresh=False, finalize=False):
+    def complete(cls, db, user, case_id, *, refresh=False, finalize=False, expected_refresh_token=None):
         try:
             case, client, version, doc = cls._load(db, user, case_id, write=True)
             state = cls._state(db, case, client, version, doc)
             if state["errors"] or (finalize and not state["ready_to_finalize"]):
                 raise HTTPException(422, "Resolve invalid or missing required fields first.")
             if refresh:
+                if expected_refresh_token != state["refresh_token"]:
+                    raise HTTPException(409, "Document or case details changed. Reload the preview before refreshing.")
                 if state["manual_edits_detected"]:
                     raise HTTPException(409, "Primary document has manual edits; refresh would overwrite them.")
+                if not state["refresh_required"]:
+                    raise HTTPException(409, "Document is already up to date.")
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
                 doc.backup_status = "not_backed_up"
