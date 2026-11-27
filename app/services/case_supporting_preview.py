@@ -54,4 +54,4 @@ class CaseSupportingPreview:
             missing = detect_missing_fields(version.content_html, version.field_schema, checked["values"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return {**rendered, **missing, "values": checked["values"]}
+        return {**rendered, **missing, "values": checked["values"], "field_schema": safe_schema}
