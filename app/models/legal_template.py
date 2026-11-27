@@ -42,6 +42,7 @@ class LegalTemplateVersion(Base):
     __tablename__ = "legal_template_versions"
     __table_args__ = (
         UniqueConstraint("template_id", "language_code", "version_number", name="uq_template_language_version"),
+        CheckConstraint("published_at IS NULL OR (review_status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)", name="ck_template_version_publication"),
         CheckConstraint("version_number > 0", name="ck_template_version_positive"),
         CheckConstraint("review_status IN ('draft', 'pending_review', 'approved')", name="ck_template_review_status"),
         CheckConstraint("review_status != 'approved' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)", name="ck_template_review_evidence"),
@@ -56,6 +57,7 @@ class LegalTemplateVersion(Base):
     review_status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
