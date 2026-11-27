@@ -23,7 +23,7 @@ class DocumentService:
 
     @staticmethod
     def _is_admin(user) -> bool:
-        return bool(user.role and user.role.is_system_role and user.role.name.strip().lower() == "admin")
+        return bool(user.role and getattr(user.role, "is_system_role", False) is True and user.role.name.strip().lower() == "admin")
 
     @staticmethod
     def _require_account(user) -> uuid.UUID:
