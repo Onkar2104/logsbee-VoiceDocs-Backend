@@ -1,0 +1,127 @@
+import hashlib
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+
+from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
+from app.services.legal_template_workspace import LegalTemplateWorkspace
+from app.services.legal_template_workspace_analysis import WorkspaceAnalysis
+from app.services.legal_template_activation import LegalTemplateActivation
+from app.schemas.legal_template import TemplateWorkspaceSave
+from app.services import legal_template_workspace_analysis as analysis
+
+SOURCE = "<p>Name:</p>"
+DIGEST = hashlib.sha256(SOURCE.encode()).hexdigest()
+
+
+def draft(**changes):
+    values = dict(id=uuid4(), language_code="en", original_content_html=SOURCE,
+                  formatted_content_html=None, active_content_variant="original",
+                  content_html=SOURCE, field_schema={"schema_version": 1, "fields": []},
+                  analysis_status="pending", analysis_content_hash=None, analyzed_at=None,
+                  activated_at=None, published_at=None, review_status="draft",
+                  reviewed_by=None, reviewed_at=None)
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+def test_workspace_new_draft(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="draft")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    db.scalar.return_value = 2
+    version = LegalTemplateWorkspace.save_draft(db, None, template.id,
+        language_code="en", original_content_html=SOURCE)
+    assert version.version_number == 3
+    assert version.analysis_status == "pending"
+    assert version.original_content_html == SOURCE
+    db.commit.assert_not_called()
+
+
+def test_workspace_active_immutable(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="published")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    db.scalar.return_value = draft(activated_at=object())
+    with pytest.raises(HTTPException) as exc:
+        LegalTemplateWorkspace.save_draft(db, None, template.id, language_code="en",
+            original_content_html=SOURCE, version_id=uuid4())
+    assert exc.value.status_code == 409
+
+
+def test_workspace_permission_failure(monkeypatch):
+    monkeypatch.setattr(Repository, "get_managed",
+                        Mock(side_effect=HTTPException(403)))
+    db = Mock()
+    with pytest.raises(HTTPException):
+        LegalTemplateWorkspace.save_draft(db, None, uuid4(), language_code="en",
+                                         original_content_html=SOURCE)
+    db.add.assert_not_called()
+
+
+def test_analysis_failure_preserves_draft(monkeypatch):
+    version = draft()
+    db = Mock()
+    monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(return_value=version))
+    def fail(*args):
+        db.commit.assert_called_once()
+        raise HTTPException(503)
+    monkeypatch.setattr(analysis, "analyze_template", fail)
+    activate = Mock()
+    monkeypatch.setattr(LegalTemplateActivation, "activate", activate)
+    result = WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+    assert result["analysis_status"] == "failed"
+    assert result["activated"] is False
+    assert version.original_content_html == SOURCE
+    activate.assert_not_called()
+
+
+def test_analysis_success_activates(monkeypatch):
+    version = draft()
+    db = Mock()
+    monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(return_value=version))
+    monkeypatch.setattr(analysis, "analyze_template", Mock(return_value={
+        "analysis_content_hash": DIGEST, "content_html": SOURCE,
+        "field_schema": {"schema_version": 1, "fields": []}}))
+    activate = Mock()
+    monkeypatch.setattr(LegalTemplateActivation, "activate", activate)
+    result = WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+    assert result["activated"] is True
+    assert version.analysis_status == "completed"
+    activate.assert_called_once()
+    assert db.commit.call_count == 2
+
+
+def test_stale_analysis_rejected(monkeypatch):
+    version = draft()
+    changed = draft(original_content_html="<p>Changed</p>")
+    monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(side_effect=[version, changed]))
+    monkeypatch.setattr(analysis, "analyze_template", Mock(side_effect=HTTPException(503)))
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+    assert exc.value.status_code == 409
+    db.rollback.assert_called_once()
+
+
+def test_activation_without_review(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="draft")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    version = draft(analysis_status="completed", analysis_content_hash=DIGEST,
+                    analyzed_at=object())
+    db = Mock()
+    db.scalar.return_value = version
+    LegalTemplateActivation.activate(db, None, template.id, version.id)
+    assert version.activated_at is not None
+    assert version.review_status == "draft"
+    assert template.status == "published"
+    assert Repository.is_usable_version(SimpleNamespace(template_scope="custom"), version)
+    assert not Repository.is_usable_version(SimpleNamespace(template_scope="system"), version)
+
+
+def test_workspace_schema_rejects_extra_fields():
+    with pytest.raises(ValueError):
+        TemplateWorkspaceSave(original_content_html=SOURCE, activated=True)
