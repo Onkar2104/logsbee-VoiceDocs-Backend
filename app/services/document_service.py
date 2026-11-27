@@ -23,12 +23,13 @@ class DocumentService:
 
     @staticmethod
     def _is_admin(user) -> bool:
-        return bool(user.role and user.role.name.strip().lower() == "admin")
+        return bool(user.role and user.role.is_system_role and user.role.name.strip().lower() == "admin")
 
     @staticmethod
     def _require_account(user) -> uuid.UUID:
-        if not user.account_id:
-            raise HTTPException(status_code=403, detail="An account-scoped user is required.")
+        if (not user.account_id or not user.account or user.account.id != user.account_id
+                or not user.account.is_active or user.account.is_deleted):
+            raise HTTPException(status_code=403, detail="Active organization membership is required.")
         return uuid.UUID(user.account_id)
 
     @classmethod
