@@ -690,6 +690,12 @@ class DocumentFormattingService:
                 "Never infer or complete any part of an address, date, PIN code, or confirmation beyond the supplied value."
             )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+        if template_improvement:
+            system_instruction += (
+                " TEMPLATE IMPROVEMENT: preserve all visible source text exactly, in order, including headings, "
+                "punctuation, missing-field markers, names and digits. Do not add headings or placeholders, "
+                "translate, rewrite, infer legal facts or remove text. Change presentation only."
+            )
         payload = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "contents": [{"role": "user", "parts": [{"text": "Format this transcript:\n\n" + user_source}]}],
