@@ -19,9 +19,6 @@ class LegalTemplateRepository:
         return or_(cls.approved_version_predicate(),
                    and_(scope == "custom",
                         LegalTemplateVersion.activated_at.is_not(None),
-                        LegalTemplateVersion.analysis_status == "completed",
-                        LegalTemplateVersion.analysis_content_hash.is_not(None),
-                        LegalTemplateVersion.analyzed_at.is_not(None),
                         LegalTemplateVersion.original_content_html.is_not(None)))
 
     @staticmethod
@@ -30,8 +27,14 @@ class LegalTemplateRepository:
             (version.review_status == "approved" and version.reviewed_by
              and version.reviewed_at and version.published_at)
             or (template.template_scope == "custom" and version.activated_at
-                and version.analysis_status == "completed" and version.analysis_content_hash
-                and version.analyzed_at and version.original_content_html is not None))
+                and version.original_content_html is not None))
+
+    @staticmethod
+    def require_analysis_ready(template, version):
+        if (template.template_scope == "custom" and version.activated_at is not None
+                and (version.analysis_status != "completed"
+                     or not version.analysis_content_hash or version.analyzed_at is None)):
+            raise HTTPException(409, "Identify template fields before generating a case document.")
 
     @classmethod
     def usable_predicate(cls, account_id):
