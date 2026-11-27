@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     mailjet_apikey_private: str = ""
     mailjet_sender_email: str = ""
 
+    # Comma-separated UUIDs of independently verified legal reviewers; empty denies review.
+    legal_template_reviewer_ids: str = ""
+
     client_file_encryption_key: str = ""
 
     # Google OAuth
