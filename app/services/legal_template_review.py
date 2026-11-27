@@ -52,6 +52,8 @@ def publish_template(template, version):
     if (version.review_status != "approved" or version.reviewed_by is None
             or version.reviewed_at is None):
         raise ValueError("Publication requires an approved version")
+    if version.published_at is None:
+        version.published_at = utc_now()
     template.status = "published"
 
 
