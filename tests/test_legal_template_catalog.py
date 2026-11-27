@@ -49,7 +49,7 @@ def test_review_lifecycle():
     template = SimpleNamespace(id=uuid.uuid4(), status="draft")
     version = SimpleNamespace(template_id=template.id, review_status="draft",
                               content_html=d["content_html"], field_schema=d["field_schema"],
-                              reviewed_by=None, reviewed_at=None, review_notes=None,
+                              reviewed_by=None, reviewed_at=None, review_notes=None, published_at=None,
                               language_code="en", version_number=1)
     with pytest.raises(ValueError):
         publish_template(template, version)
@@ -60,7 +60,9 @@ def test_review_lifecycle():
     assert version.review_status == "draft"
     submit_for_review(template, version)
     record_review(template, version, uuid.uuid4(), approved=True)
+    assert version.published_at is None
     publish_template(template, version)
+    assert version.published_at is not None
     assert template.status == "published"
     assert select_approved_version([version], "EN") is version
     assert select_approved_version([version], "mr") is None
