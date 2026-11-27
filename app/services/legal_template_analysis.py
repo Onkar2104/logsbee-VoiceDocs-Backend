@@ -2,6 +2,8 @@
 import hashlib
 import json
 import logging
+import random
+import time
 
 import httpx
 from fastapi import HTTPException
@@ -139,24 +141,49 @@ def analyze_template(html: str, language: str):
         "generationConfig": {"responseMimeType": "application/json",
                              "responseSchema": RESPONSE_SCHEMA},
     }
-    attempts = ("gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_MODEL)
+    primary_timeout = httpx.Timeout(
+        connect=15.0, read=settings.document_ai_timeout_seconds,
+        write=30.0, pool=15.0,
+    )
+    fallback_timeout = httpx.Timeout(
+        connect=15.0,
+        read=min(settings.document_ai_timeout_seconds,
+                 max(1.0, settings.document_ai_fallback_timeout_seconds)),
+        write=30.0, pool=15.0,
+    )
+    attempts = (
+        ("gemini-3.5-flash-lite", primary_timeout),
+        ("gemini-3.6-flash", fallback_timeout),
+        (GEMINI_MODEL, fallback_timeout),
+    )
     last_status = 502
-    for index, model in enumerate(attempts):
+    for index, (model, request_timeout) in enumerate(attempts):
+        started_at = time.monotonic()
         try:
             response = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
-                json=payload, timeout=httpx.Timeout(12.0, connect=3.0))
+                json=payload, timeout=request_timeout)
             response.raise_for_status()
             raw = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
             result = compile_analysis(html, raw)
+            logger.info("Template analysis completed (model=%s, attempt=%s, elapsed_ms=%s)",
+                        model, index + 1, int((time.monotonic() - started_at) * 1000))
             return {**result, "analysis_content_hash": hashlib.sha256(html.encode("utf-8")).hexdigest()}
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            logger.warning("Template analysis attempt %s failed: HTTP %s", index + 1, status)
-            last_status = 503 if status in (429, 503) else 502
-            if status not in (408, 429, 500, 502, 503, 504):
+            logger.warning("Template analysis attempt %s failed: HTTP %s (model=%s, elapsed_ms=%s)",
+                           index + 1, status, model, int((time.monotonic() - started_at) * 1000))
+            if status == 429:
+                raise HTTPException(429, "AI analysis is temporarily busy. Please try again later.") from None
+            last_status = 503 if status == 503 else 502
+            if status not in (408, 500, 502, 503, 504):
                 break
+        except httpx.TimeoutException as exc:
+            logger.warning("Template analysis attempt %s timed out (model=%s, error=%s, elapsed_ms=%s)",
+                           index + 1, model, type(exc).__name__,
+                           int((time.monotonic() - started_at) * 1000))
+            last_status = 504
         except ValidationError as exc:
             # Never log input values, labels, template text or provider output.
             logger.warning("Template analysis attempt %s schema errors: %s",
@@ -165,4 +192,6 @@ def analyze_template(html: str, language: str):
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Template analysis attempt %s failed: %s", index + 1, type(exc).__name__)
             last_status = 502
+        if index + 1 < len(attempts):
+            time.sleep(min(5.0, 2 ** index + random.uniform(0, 0.5)))
     raise HTTPException(last_status, "AI analysis is temporarily unavailable. Please try again.")
