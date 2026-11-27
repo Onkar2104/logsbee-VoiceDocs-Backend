@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.schemas.legal_template_fields import TemplateFieldSchema
-from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders
+from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders, safe_start_tag
 
 
 class Insertion(BaseModel):
@@ -28,10 +28,10 @@ class SourceParser(HTMLParser):
         self.nodes = []
 
     def handle_starttag(self, tag, attrs):
-        self.parts.append("<" + tag + ">")
+        self.parts.append(safe_start_tag(tag, attrs))
 
     def handle_startendtag(self, tag, attrs):
-        self.parts.append("<" + tag + ">")
+        self.parts.append(safe_start_tag(tag, attrs))
 
     def handle_endtag(self, tag):
         self.parts.append("</" + tag + ">")
