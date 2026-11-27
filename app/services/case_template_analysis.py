@@ -52,9 +52,10 @@ class CaseTemplateAnalysis:
         query = select(LegalTemplateVersion).where(
             LegalTemplateVersion.template_id == template.id,
             LegalTemplateVersion.id == version_id,
-            Repository.usable_version_predicate(template.template_scope))
+            Repository.usable_version_predicate(LegalTemplate.template_scope)).join(
+                LegalTemplate, LegalTemplate.id == LegalTemplateVersion.template_id)
         if lock:
-            query = query.with_for_update().execution_options(populate_existing=True)
+            query = query.with_for_update(of=LegalTemplateVersion).execution_options(populate_existing=True)
         version = db.scalar(query)
         if version is None:
             raise HTTPException(404, "Template version not found.")
