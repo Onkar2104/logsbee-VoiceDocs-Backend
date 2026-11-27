@@ -1,6 +1,7 @@
 """Analyze reusable templates only; never pass selected client or case records."""
 import hashlib
 import json
+import logging
 
 import httpx
 from fastapi import HTTPException
@@ -10,6 +11,9 @@ from app.schemas.legal_template_fields import PROFILE_FIELDS, CASE_FIELDS
 from app.services.document_formatting_service import GEMINI_MODEL
 from app.services.legal_template_languages import normalize_language
 from app.services.legal_template_analysis_validation import parse_source, compile_analysis
+
+
+logger = logging.getLogger(__name__)
 
 
 def analyze_template(html: str, language: str):
@@ -41,18 +45,25 @@ def analyze_template(html: str, language: str):
             "source_html": html, "text_nodes": source.nodes}, ensure_ascii=False)}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
-    try:
-        response = httpx.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-            headers={"x-goog-api-key": settings.gemini_api_key},
-            json=payload, timeout=httpx.Timeout(60.0, connect=15.0))
-        response.raise_for_status()
-        raw = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
-        result = compile_analysis(html, raw)
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 429:
-            raise HTTPException(503, "AI analysis is busy. Please retry later.") from None
-        raise HTTPException(502, "AI analysis is temporarily unavailable.") from None
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-        raise HTTPException(502, "AI analysis could not be validated. Please try again.") from None
-    return {**result, "analysis_content_hash": hashlib.sha256(html.encode("utf-8")).hexdigest()}
+    attempts = (GEMINI_MODEL, GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite")
+    last_status = 502
+    for index, model in enumerate(attempts):
+        try:
+            response = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={"x-goog-api-key": settings.gemini_api_key},
+                json=payload, timeout=httpx.Timeout(25.0, connect=5.0))
+            response.raise_for_status()
+            raw = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
+            result = compile_analysis(html, raw)
+            return {**result, "analysis_content_hash": hashlib.sha256(html.encode("utf-8")).hexdigest()}
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            logger.warning("Template analysis attempt %s failed: HTTP %s", index + 1, status)
+            last_status = 503 if status in (429, 503) else 502
+            if status not in (408, 429, 500, 502, 503, 504):
+                break
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            logger.warning("Template analysis attempt %s failed: %s", index + 1, type(exc).__name__)
+            last_status = 502
+    raise HTTPException(last_status, "AI analysis is temporarily unavailable. Please try again.")
