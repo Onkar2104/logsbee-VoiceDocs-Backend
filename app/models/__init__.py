@@ -31,3 +31,7 @@ from app.models.payment_reminder_settings import PaymentReminderSettings
 from app.models.reminder_consent import ReminderConsent
 
 from app.models.reminder_delivery import ReminderDelivery
+
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion, CaseTemplateDetail
+
+__all__ += ["LegalTemplate", "LegalTemplateVersion", "CaseTemplateDetail"]
