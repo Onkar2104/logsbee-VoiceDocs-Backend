@@ -26,6 +26,7 @@ class LegalTemplatePreview:
         fields = {field.key: field for field in schema.fields}
         client = case = None
         if data.case_id is not None:
+            ClientService.require_permission(user, "clients.view")
             case, client = CaseService.get_visible(db, user, data.case_id, "cases.view")
             if data.client_id is not None and data.client_id != client.id:
                 raise HTTPException(404, "Case not found for this client.")
