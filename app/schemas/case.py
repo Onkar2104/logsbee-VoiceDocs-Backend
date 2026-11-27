@@ -128,13 +128,15 @@ class CaseResponse(BaseModel):
     updated_at: datetime
 
 
-class CaseCreationResponse(CaseResponse):
     primary_template_version_id: uuid.UUID | None = None
-    primary_document_id: uuid.UUID | None = None
     template_completion_status: Literal["not_applicable", "draft", "finalized"] = "not_applicable"
     document_language: str | None = None
     finalized_at: datetime | None = None
     finalized_by: uuid.UUID | None = None
+
+
+class CaseCreationResponse(CaseResponse):
+    primary_document_id: uuid.UUID | None = None
 
 
 class CaseListResponse(BaseModel):
