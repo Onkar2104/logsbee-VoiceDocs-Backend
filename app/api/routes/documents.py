@@ -49,7 +49,10 @@ def _require_format_edit_access(db: Session, document, user):
 def _lock_document_for_version_write(db: Session, document):
     """Serialize version-number allocation and active-version updates per document."""
     model = type(document)
-    return db.query(model).filter(model.id == document.id).with_for_update().one()
+    locked = db.query(model).filter(model.id == document.id, model.account_id == document.account_id, model.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+    if locked is None:
+        raise HTTPException(404, "Document not found.")
+    return locked
 
 
 @router.post("/{document_id}/export/docx")
@@ -194,10 +197,10 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     if images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
+    _require_format_edit_access(db, document, user)
+    if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
+        raise HTTPException(409, "Document changed during AI processing. Please try again.")
     if template_improvement:
-        db.refresh(document)
-        if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
-            raise HTTPException(409, "Document changed during improvement. Please try again.")
         _, before = sanitize_editor_html(original_source)
         _, after = sanitize_editor_html(html)
         if re.sub(r"\s+", " ", before).strip() != re.sub(r"\s+", " ", after).strip():
