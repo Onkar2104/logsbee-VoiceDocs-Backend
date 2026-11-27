@@ -3,7 +3,7 @@ from html import escape
 from html.parser import HTMLParser
 
 from app.schemas.legal_template_fields import TemplateFieldSchema
-from app.services.legal_template_placeholders import TOKEN, validate_placeholders
+from app.services.legal_template_placeholders import TOKEN, validate_placeholders, safe_start_tag
 from app.services.legal_template_value_validation import validate_values
 
 
@@ -16,7 +16,7 @@ class _Renderer(HTMLParser):
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
-        self.parts.append(f"<{tag}>")
+        self.parts.append(safe_start_tag(tag, attrs))
 
     def handle_startendtag(self, tag, attrs):
         self.parts.append("<br>")
