@@ -127,7 +127,7 @@ def test_missing_api_key(monkeypatch):
     assert exc.value.status_code == 503
 
 
-@pytest.mark.parametrize("failures", [1, 2, 3])
+@pytest.mark.parametrize("failures", [0, 1, 2])
 def test_ai_fallback_success(monkeypatch, failures):
     monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
     calls = []
@@ -141,13 +141,12 @@ def test_ai_fallback_success(monkeypatch, failures):
     monkeypatch.setattr(analysis.httpx, "post", post)
     result = analysis.analyze_template("<p>Name:</p>", "en")
     assert "{{client.full_name}}" in result["content_html"]
-    expected = [analysis.GEMINI_MODEL, analysis.GEMINI_MODEL,
-                "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    expected = ["gemini-3.5-flash-lite", "gemini-3.6-flash", analysis.GEMINI_MODEL]
     assert len(calls) == failures + 1
     assert all(f"/{model}:generateContent" in url for model, url in zip(expected, calls))
 
 
-@pytest.mark.parametrize("status,count,expected", [(503, 4, 503), (403, 1, 502)])
+@pytest.mark.parametrize("status,count,expected", [(503, 3, 503), (403, 1, 502)])
 def test_ai_bounded_attempts(monkeypatch, status, count, expected):
     monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
     calls = []
