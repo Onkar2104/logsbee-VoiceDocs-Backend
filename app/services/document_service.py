@@ -114,7 +114,7 @@ class DocumentService:
             raise
 
     @classmethod
-    def list_for_user(cls, db: Session, user, access_token: str, scope: str = "my", page: int = 1, page_size: int = 10, search: str | None = None, legal_category: str | None = None, document_type: str | None = None):
+    def list_for_user(cls, db: Session, user, access_token: str, scope: str = "my", page: int = 1, page_size: int = 10, search: str | None = None, legal_category: str | None = None, document_type: str | None = None, case_id: uuid.UUID | None = None):
         account_id = cls._require_account(user)
         current_user_id = uuid.UUID(user.id)
 
@@ -137,6 +137,28 @@ class DocumentService:
             )
         else:
             raise HTTPException(status_code=400, detail="Scope must be 'my', 'shared', or 'shared_by_me'.")
+
+        from app.services.case_service import CaseService
+        from app.services.client_service import ClientService
+        from app.services.document_association_service import DocumentAssociationService
+        case_cache = {}
+        def visible_case(identifier):
+            if identifier not in case_cache:
+                try:
+                    case, client = CaseService.get_visible(db, user, identifier)
+                    ClientService.get_visible(db, user, client.id, "clients.view")
+                    case_cache[identifier] = {"case_id": case.id, "case_title": case.case_title,
+                                              "client_id": client.id, "client_name": f"{client.first_name} {client.last_name}".strip()}
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+                    case_cache[identifier] = None
+            return case_cache[identifier]
+
+        if case_id is not None:
+            if visible_case(case_id) is None:
+                raise HTTPException(404, "Case not found.")
+            query = query.filter(Document.case_id == case_id)
 
         # Build filter choices from the complete scope before applying active filters.
         filter_rows = query.with_entities(Document.legal_category, Document.document_type).distinct().all()
@@ -187,6 +209,12 @@ class DocumentService:
                 "shared_by_user_id": None,
                 "shared_by_name": None,
             }
+            item.update({"source_type": document.source_type,
+                         "is_primary_case_document": document.is_primary_case_document,
+                         "document_language": document.document_language,
+                         "can_delete": DocumentAssociationService.can_manage(document, user) and not document.is_primary_case_document})
+            if document.case_id is not None:
+                item.update(visible_case(document.case_id) or {})
             if scope == "shared":
                 share = DocumentRepository.get_share(db, document.id, current_user_id)
                 if share:
