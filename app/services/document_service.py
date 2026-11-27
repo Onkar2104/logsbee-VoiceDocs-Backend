@@ -353,6 +353,8 @@ class DocumentService:
                 raise HTTPException(status_code=403, detail="Edit access has not been approved.")
         changes = data.model_dump(exclude_unset=True)
         metadata_fields = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
+        if document.source_type == "template" and any(key in changes and changes[key] != getattr(document, key) for key in metadata_fields):
+            raise HTTPException(409, "Template legal classification is fixed.")
         if metadata_fields.intersection(changes):
             candidate = {
                 "formatting_mode": changes.get("formatting_mode", document.formatting_mode),
