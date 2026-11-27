@@ -130,6 +130,14 @@ class TemplateWorkspaceSave(TemplateRequest):
         return normalize_language(value)
 
 
+class TemplateFormatRequest(TemplateRequest):
+    original_content_html: str = Field(min_length=1, max_length=200000)
+
+
+class TemplateFormatResponse(BaseModel):
+    formatted_content_html: str
+
+
 class TemplateWorkspaceResult(BaseModel):
     version_id: UUID
     analysis_status: Literal["pending", "completed", "failed"]
