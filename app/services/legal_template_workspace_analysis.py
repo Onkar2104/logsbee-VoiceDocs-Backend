@@ -35,6 +35,21 @@ class WorkspaceAnalysis:
                 version.formatted_content_html, version.active_content_variant)
 
     @classmethod
+    def save_and_activate(cls, db, user, template_id, **draft):
+        """Save reusable content without contacting the AI provider."""
+        try:
+            version = LegalTemplateWorkspace.save_draft(db, user, template_id, **draft)
+            version_id = version.id
+            activated = LegalTemplateActivation.activate(db, user, template_id, version_id)
+            result = {"version_id": version_id, "analysis_status": activated.analysis_status,
+                      "activated": True}
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+
+    @classmethod
     def save_and_analyze(cls, db, user, template_id, **draft):
         try:
             version = LegalTemplateWorkspace.save_draft(db, user, template_id, **draft)
