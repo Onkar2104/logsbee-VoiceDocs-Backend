@@ -36,7 +36,7 @@ class DocumentAssociationService:
     def get(cls, db, user, document_id):
         from app.services.document_service import DocumentService
         document = DocumentService._get_visible_document(db, document_id, user)
-        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user) and not document.is_primary_case_document, "association_hidden": False}
+        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user) and document.source_type == "regular", "association_hidden": False}
         if document.client_id is not None:
             try:
                 ClientService.get_visible(db, user, document.client_id)
@@ -68,6 +68,8 @@ class DocumentAssociationService:
             raise HTTPException(403, "Association management denied.")
         if document.is_primary_case_document:
             raise HTTPException(409, "Primary case document associations cannot be changed.")
+        if document.source_type != "regular":
+            raise HTTPException(409, "Generated case document associations cannot be changed.")
         document.client_id = data.client_id
         document.case_id = data.case_id
         document.updated_by = uuid.UUID(user.id)
