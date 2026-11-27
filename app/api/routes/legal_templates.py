@@ -1,0 +1,143 @@
+from uuid import UUID
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy.orm import Session
+
+from app.api.dependencies.current_user import get_current_user
+from app.db.session import get_db
+from app.schemas.logsbee import LogsbeeUserContext
+from app.schemas.legal_template import (
+    TemplateCreate, TemplateUpdate, TemplateVersionCreate, TemplateReviewRequest,
+    TemplatePreviewRequest, TemplateTranslationRequest, TemplateResponse,
+    TemplateVersionResponse, TemplateListResponse, TemplateVersionListResponse,
+    TemplateSelectionResponse, TemplatePreviewResponse,
+)
+from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
+from app.services.legal_template_service import LegalTemplateService as Service
+from app.services.legal_template_management import LegalTemplateManagement as Management
+from app.services.legal_template_versions import LegalTemplateVersions as Versions
+from app.services.legal_template_publication import LegalTemplatePublication as Publication
+from app.services.legal_template_preview import LegalTemplatePreview as Preview
+from app.services.legal_template_translation import LegalTemplateTranslation as Translation
+
+router = APIRouter(prefix="/templates", tags=["Legal Templates"])
+
+
+def write(db, operation, *args, **kwargs):
+    try:
+        result = operation(db, *args, **kwargs)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
+
+
+@router.get("", response_model=TemplateListResponse)
+def list_templates(page: int = Query(1, ge=1, le=100000),
+                   page_size: int = Query(10, ge=1, le=100),
+                   search: str | None = Query(None, max_length=255),
+                   legal_category: str | None = None, case_type: str | None = None,
+                   template_kind: Literal["primary", "supporting"] | None = None,
+                   template_scope: Literal["system", "custom"] | None = None,
+                   language_code: str | None = None, include_managed: bool = False,
+                   db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return Service.list_templates(db, user, page=page, page_size=page_size, search=search,
+        legal_category=legal_category, case_type=case_type, template_kind=template_kind,
+        template_scope=template_scope, language_code=language_code, include_managed=include_managed)
+
+
+@router.get("/default", response_model=TemplateSelectionResponse)
+def default_template(legal_category: str, case_type: str, language_code: str = "en",
+                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return Service.select_default(db, user, legal_category=legal_category,
+                                  case_type=case_type, language_code=language_code)
+
+
+@router.post("", response_model=TemplateSelectionResponse, status_code=201)
+def create_template(data: TemplateCreate, db: Session = Depends(get_db),
+                    user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Management.create_custom, user, data)
+
+
+@router.get("/{template_id}", response_model=TemplateResponse)
+def get_template(template_id: UUID, include_managed: bool = False,
+                 db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return Repository.get_visible(db, user, template_id, include_managed=include_managed)
+
+
+@router.patch("/{template_id}", response_model=TemplateResponse)
+def update_template(template_id: UUID, data: TemplateUpdate, db: Session = Depends(get_db),
+                    user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Management.update_custom, user, template_id, data)
+
+
+@router.delete("/{template_id}", status_code=204)
+def archive_template(template_id: UUID, db: Session = Depends(get_db),
+                     user: LogsbeeUserContext = Depends(get_current_user)):
+    write(db, Management.archive_custom, user, template_id)
+    return Response(status_code=204)
+
+
+@router.get("/{template_id}/versions", response_model=TemplateVersionListResponse)
+def list_versions(template_id: UUID, page: int = Query(1, ge=1, le=100000),
+                  page_size: int = Query(10, ge=1, le=100), language_code: str | None = None,
+                  include_managed: bool = False, db: Session = Depends(get_db),
+                  user: LogsbeeUserContext = Depends(get_current_user)):
+    return Versions.list_versions(db, user, template_id, page=page, page_size=page_size,
+                                  language_code=language_code, include_managed=include_managed)
+
+
+@router.get("/{template_id}/versions/{version_id}", response_model=TemplateVersionResponse)
+def get_version(template_id: UUID, version_id: UUID, include_managed: bool = False,
+                db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return Repository.get_version(db, user, template_id, version_id, include_managed=include_managed)
+
+
+@router.post("/{template_id}/versions", response_model=TemplateVersionResponse, status_code=201)
+def create_version(template_id: UUID, data: TemplateVersionCreate, db: Session = Depends(get_db),
+                   user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Versions.create_version, user, template_id, data)
+
+
+@router.put("/{template_id}/versions/{version_id}", response_model=TemplateVersionResponse)
+def update_version(template_id: UUID, version_id: UUID, data: TemplateVersionCreate,
+                   db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Versions.update_draft, user, template_id, version_id, data)
+
+
+@router.post("/{template_id}/versions/{version_id}/submit", response_model=TemplateVersionResponse)
+def submit_version(template_id: UUID, version_id: UUID, system: bool = False,
+                   db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Publication.submit, user, template_id, version_id, system=system)
+
+
+@router.post("/{template_id}/versions/{version_id}/review", response_model=TemplateVersionResponse)
+def review_version(template_id: UUID, version_id: UUID, data: TemplateReviewRequest, system: bool = False,
+                   db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Publication.review, user, template_id, version_id, data, system=system)
+
+
+@router.post("/{template_id}/versions/{version_id}/publish", response_model=TemplateSelectionResponse)
+def publish_version(template_id: UUID, version_id: UUID, system: bool = False,
+                    db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Publication.publish, user, template_id, version_id, system=system)
+
+
+@router.post("/{template_id}/preview", response_model=TemplatePreviewResponse)
+def preview_template(template_id: UUID, data: TemplatePreviewRequest, include_managed: bool = False,
+                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return Preview.preview(db, user, template_id, data, include_managed=include_managed)
+
+
+@router.get("/{template_id}/languages", response_model=list[str])
+def languages(template_id: UUID, db: Session = Depends(get_db),
+              user: LogsbeeUserContext = Depends(get_current_user)):
+    return Translation.available_languages(db, user, template_id)
+
+
+@router.post("/{template_id}/translate", response_model=TemplateVersionResponse, status_code=201)
+def translate(template_id: UUID, data: TemplateTranslationRequest, db: Session = Depends(get_db),
+              user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, Translation.create_system_translation, user, template_id, data)
