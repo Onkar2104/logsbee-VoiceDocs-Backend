@@ -11,7 +11,7 @@ from app.services.legal_template_placeholders import validate_placeholders
 
 class CaseTemplateSelectionService:
     @classmethod
-    def resolve(cls, db, user, data, *, lock=False):
+    def resolve(cls, db, user, data, *, lock=False, allow_pending_analysis=False):
         ClientService.require_permission(user, "cases.create")
         selection = data.template
         if selection is None:
@@ -57,7 +57,8 @@ class CaseTemplateSelectionService:
         version = db.scalar(query)
         if version is None:
             raise HTTPException(404, "Approved template version not found in the requested language.")
-        Repository.require_analysis_ready(template, version)
+        if not allow_pending_analysis:
+            Repository.require_analysis_ready(template, version)
         try:
             validate_placeholders(version.content_html, version.field_schema)
         except ValueError as exc:
