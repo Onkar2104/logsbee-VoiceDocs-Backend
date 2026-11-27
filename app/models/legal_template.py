@@ -49,7 +49,7 @@ class LegalTemplateVersion(Base):
         CheckConstraint("analysis_status IN ('pending', 'completed', 'failed')", name="ck_template_analysis_status"),
         CheckConstraint("active_content_variant IN ('original', 'formatted')", name="ck_template_content_variant"),
         CheckConstraint("active_content_variant != 'formatted' OR formatted_content_html IS NOT NULL", name="ck_template_formatted_present"),
-        CheckConstraint("activated_at IS NULL OR (analysis_status = 'completed' AND analysis_content_hash IS NOT NULL AND analyzed_at IS NOT NULL AND original_content_html IS NOT NULL)", name="ck_template_activation_evidence"),
+        CheckConstraint("activated_at IS NULL OR original_content_html IS NOT NULL", name="ck_template_activation_evidence"),
         CheckConstraint("version_number > 0", name="ck_template_version_positive"),
         CheckConstraint("review_status IN ('draft', 'pending_review', 'approved')", name="ck_template_review_status"),
         CheckConstraint("review_status != 'approved' OR (reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)", name="ck_template_review_evidence"),
