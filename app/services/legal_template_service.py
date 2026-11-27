@@ -39,7 +39,7 @@ class LegalTemplateService:
             query = query.where(select(LegalTemplateVersion.id).where(
                 LegalTemplateVersion.template_id == LegalTemplate.id,
                 LegalTemplateVersion.language_code == language,
-                Repository.approved_version_predicate(),
+                Repository.usable_version_predicate(LegalTemplate.template_scope),
             ).correlate(LegalTemplate).exists())
         total = db.scalar(select(func.count()).select_from(query.subquery()))
         items = db.scalars(query.order_by(LegalTemplate.created_at.desc(), LegalTemplate.id.desc())
