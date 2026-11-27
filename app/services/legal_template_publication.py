@@ -49,6 +49,8 @@ class LegalTemplatePublication:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        if version.activated_at is not None or version.original_content_html is not None:
+            raise HTTPException(409, "Workspace versions use automatic activation, not legal review.")
         return template, version, actor_id
 
     @classmethod
