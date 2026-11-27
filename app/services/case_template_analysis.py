@@ -1,14 +1,20 @@
-"""Prepare reusable primary-template fields in a dedicated request transaction."""
+"""Prepare reusable template fields in a dedicated request, never a case write."""
 import hashlib
+from contextlib import contextmanager
 
 from fastapi import HTTPException
+from sqlalchemy import text
 
 from app.models.client import utc_now
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
+from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.case_service import CaseService
 from app.services.client_service import ClientService
 from app.services.case_template_selection import CaseTemplateSelectionService
+from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_placeholders import validate_placeholders
+from sqlalchemy import select
 
 
 class CaseTemplateAnalysis:
@@ -25,24 +31,94 @@ class CaseTemplateAnalysis:
         return selected["template"], selected["version"]
 
     @staticmethod
+    def _load_supporting(db, user, case_id, template_id, version_id, *, lock=False):
+        case, client = CaseService.get_visible(db, user, case_id, "cases.update", lock=lock)
+        ClientService.get_visible(db, user, client.id, "clients.view", lock=lock)
+        CaseService.require_active(client)
+        if case.is_archived:
+            raise HTTPException(409, "Restore the case before creating documents.")
+        query = Repository.visible_query(user).where(LegalTemplate.id == template_id)
+        if lock:
+            query = query.with_for_update(of=LegalTemplate).execution_options(populate_existing=True)
+        template = db.scalar(query)
+        if template is None:
+            raise HTTPException(404, "Template not found.")
+        entry = resolve_case_template(case.legal_category, case.case_type) if case.legal_category else None
+        if (entry is None or template.template_kind != "supporting"
+                or template.legal_category != entry["legal_category"]
+                or template.case_type != entry["case_type"]
+                or template.jurisdiction != entry["jurisdiction"]):
+            raise HTTPException(422, "Supporting template does not match the case.")
+        query = select(LegalTemplateVersion).where(
+            LegalTemplateVersion.template_id == template.id,
+            LegalTemplateVersion.id == version_id,
+            Repository.usable_version_predicate(template.template_scope))
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        version = db.scalar(query)
+        if version is None:
+            raise HTTPException(404, "Template version not found.")
+        validate_placeholders(version.content_html, version.field_schema)
+        return template, version
+
+    @staticmethod
     def _snapshot(version):
         return (version.language_code, version.original_content_html,
                 version.formatted_content_html, version.active_content_variant)
 
     @staticmethod
     def _cached(version, digest):
-        if (version.analysis_status == "completed"
-                and version.analysis_content_hash == digest
-                and version.analyzed_at is not None):
-            validate_placeholders(version.content_html, version.field_schema)
-            return True
-        return False
+        if version.analysis_status != "completed":
+            return False
+        if version.analysis_content_hash != digest or version.analyzed_at is None:
+            # Never replace an already completed definition: existing cases pin it.
+            raise HTTPException(409, "Completed template analysis requires correction.")
+        validate_placeholders(version.content_html, version.field_schema)
+        return True
+
+    @staticmethod
+    @contextmanager
+    def _analysis_lock(db, version_id):
+        """Nonblocking cross-worker PostgreSQL lock, independent of row transactions."""
+        key = int.from_bytes(hashlib.sha256(
+            ("voicedocs:template-analysis:" + str(version_id)).encode()).digest()[:8],
+            "big", signed=True)
+        with db.get_bind().connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            acquired = connection.execute(text("SELECT pg_try_advisory_lock(:key)"),
+                                          {"key": key}).scalar_one()
+            if not acquired:
+                raise HTTPException(409, "Template fields are being identified. Please retry shortly.")
+            try:
+                yield
+            finally:
+                try:
+                    connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                except Exception:
+                    connection.invalidate()
+                    raise
 
     @classmethod
     def prepare(cls, db, user, client_id, data):
+        def load(template_id=None, version_id=None, *, lock=False):
+            pinned = data
+            if version_id is not None:
+                pinned = data.model_copy(update={"template": data.template.model_copy(
+                    update={"template_id": template_id, "version_id": version_id})})
+            return cls._load(db, user, client_id, pinned, lock=lock)
+        return cls._prepare(db, load)
+
+    @classmethod
+    def prepare_supporting(cls, db, user, case_id, template_id, version_id):
+        def load(tid=None, vid=None, *, lock=False):
+            return cls._load_supporting(db, user, case_id, tid or template_id,
+                                        vid or version_id, lock=lock)
+        return cls._prepare(db, load)
+
+    @classmethod
+    def _prepare(cls, db, load):
         """Own transaction boundaries; never call from atomic case creation."""
         try:
-            template, version = cls._load(db, user, client_id, data)
+            template, version = load()
             template_id, version_id = template.id, version.id
             response = {"template_id": template_id, "version_id": version_id}
             if template.template_scope != "custom" or version.activated_at is None:
@@ -57,27 +133,34 @@ class CaseTemplateAnalysis:
             if cls._cached(version, digest):
                 db.rollback()
                 return response
-            pinned = data.model_copy(update={"template": data.template.model_copy(
-                update={"template_id": template_id, "version_id": version_id})})
             db.rollback()
 
-            # Only reusable template content and language leave the backend.
-            result = analyze_template(source, language)
-            if result["analysis_content_hash"] != digest:
-                raise ValueError("Analysis hash mismatch.")
-            validate_placeholders(result["content_html"], result["field_schema"])
+            with cls._analysis_lock(db, version_id):
+                template, version = load(template_id, version_id)
+                if cls._snapshot(version) != snapshot:
+                    raise HTTPException(409, "Template changed during preparation.")
+                cached = cls._cached(version, digest)
+                db.rollback()
+                if cached:
+                    return response
 
-            template, version = cls._load(db, user, client_id, pinned, lock=True)
-            if (template.template_scope != "custom" or version.activated_at is None
-                    or cls._snapshot(version) != snapshot):
-                raise HTTPException(409, "Template changed during preparation.")
-            if not cls._cached(version, digest):
-                version.content_html = result["content_html"]
-                version.field_schema = result["field_schema"]
-                version.analysis_content_hash = digest
-                version.analyzed_at = utc_now()
-                version.analysis_status = "completed"
-            db.commit()
+                # Only reusable source and language leave the backend.
+                result = analyze_template(source, language)
+                if result["analysis_content_hash"] != digest:
+                    raise ValueError("Analysis hash mismatch.")
+                validate_placeholders(result["content_html"], result["field_schema"])
+
+                template, version = load(template_id, version_id, lock=True)
+                if (template.template_scope != "custom" or version.activated_at is None
+                        or cls._snapshot(version) != snapshot):
+                    raise HTTPException(409, "Template changed during preparation.")
+                if not cls._cached(version, digest):
+                    version.content_html = result["content_html"]
+                    version.field_schema = result["field_schema"]
+                    version.analysis_content_hash = digest
+                    version.analyzed_at = utc_now()
+                    version.analysis_status = "completed"
+                db.commit()
             return response
         except (ValueError, KeyError, TypeError) as exc:
             db.rollback()
