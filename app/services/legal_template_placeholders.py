@@ -1,10 +1,34 @@
 """Extract declared placeholders from unfilled legal template HTML."""
 import re
+from html import escape
 from html.parser import HTMLParser
 
 from app.schemas.legal_template_fields import TemplateFieldSchema
 
 TOKEN = re.compile(r"\{\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}\}")
+
+
+def safe_start_tag(tag, attrs):
+    allowed = {"h1", "h2", "h3", "p", "strong", "em", "ol", "ul", "li", "br", "u", "s", "blockquote"}
+    if tag not in allowed:
+        raise ValueError("Unsupported template HTML")
+    seen = set()
+    parts = []
+    for key, value in attrs:
+        if key in seen or value is None:
+            raise ValueError("Unsupported template attribute")
+        seen.add(key)
+        if key == "style" and tag in {"p", "h1", "h2", "h3"}:
+            match = re.fullmatch(r"text-align\s*:\s*(left|center|right|justify)\s*;?", value.strip())
+            if not match:
+                raise ValueError("Unsupported template style")
+            value = "text-align: " + match.group(1)
+        elif key == "start" and tag == "ol" and re.fullmatch(r"[1-9][0-9]{0,5}", value):
+            pass
+        else:
+            raise ValueError("Unsupported template attribute")
+        parts.append(" " + key + '="' + escape(value, quote=True) + '"')
+    return "<" + tag + "".join(parts) + ">"
 
 
 class _PlaceholderParser(HTMLParser):
@@ -16,8 +40,7 @@ class _PlaceholderParser(HTMLParser):
         self.stack = []
 
     def handle_starttag(self, tag, attrs):
-        if tag not in self.allowed or attrs:
-            raise ValueError("Unsupported template HTML")
+        safe_start_tag(tag, attrs)
         if tag != "br":
             self.stack.append(tag)
 
