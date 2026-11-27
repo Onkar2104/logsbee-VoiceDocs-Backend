@@ -171,6 +171,7 @@ class TemplateListResponse(BaseModel):
 
 class TemplateVersionListResponse(BaseModel):
     items: list[TemplateVersionResponse]
+    latest_usable_versions: dict[str, int] = Field(default_factory=dict)
     pagination: ClientPagination
 
 
