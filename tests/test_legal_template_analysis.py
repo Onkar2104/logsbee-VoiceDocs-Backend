@@ -125,3 +125,37 @@ def test_missing_api_key(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         analysis.analyze_template("<p>Name:</p>", "en")
     assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3])
+def test_ai_fallback_success(monkeypatch, failures):
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    calls = []
+    def post(url, **kwargs):
+        calls.append(url)
+        request = httpx.Request("POST", url)
+        if len(calls) <= failures:
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, request=request, json={
+            "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
+    monkeypatch.setattr(analysis.httpx, "post", post)
+    result = analysis.analyze_template("<p>Name:</p>", "en")
+    assert "{{client.full_name}}" in result["content_html"]
+    expected = [analysis.GEMINI_MODEL, analysis.GEMINI_MODEL,
+                "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    assert len(calls) == failures + 1
+    assert all(f"/{model}:generateContent" in url for model, url in zip(expected, calls))
+
+
+@pytest.mark.parametrize("status,count,expected", [(503, 4, 503), (403, 1, 502)])
+def test_ai_bounded_attempts(monkeypatch, status, count, expected):
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key="test"))
+    calls = []
+    def post(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(status, request=httpx.Request("POST", url))
+    monkeypatch.setattr(analysis.httpx, "post", post)
+    with pytest.raises(HTTPException) as exc:
+        analysis.analyze_template("<p>Name:</p>", "en")
+    assert exc.value.status_code == expected
+    assert len(calls) == count
