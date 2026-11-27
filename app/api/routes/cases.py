@@ -175,6 +175,8 @@ def refresh_template_document(case_id: uuid.UUID, data: TemplateRefreshRequest, 
     result = CaseTemplateCompletion.complete(db, user, case_id, refresh=True, expected_refresh_token=data.refresh_token, preserve_manual_edits=data.preserve_manual_edits)
     from app.services.case_document_backup import backup_committed_case_document
     backup_committed_case_document(db, user, result["primary_document_id"])
+    from app.services.case_document_backup import backup_committed_case_version
+    backup_committed_case_version(db, user, result["primary_document_id"], result.get("preserved_version_id"))
     return result
 
 
