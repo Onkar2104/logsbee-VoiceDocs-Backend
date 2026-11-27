@@ -154,21 +154,6 @@ def save_workspace(template_id: UUID, data: TemplateWorkspaceSave,
     return WorkspaceAnalysis.save_and_activate(db, user, template_id, **data.model_dump())
 
 
-@router.post("/{template_id}/versions/{version_id}/analyze", response_model=TemplateWorkspaceResult)
-def analyze_workspace(template_id: UUID, version_id: UUID,
-                      db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
-    return WorkspaceAnalysis.analyze_saved(db, user, template_id, version_id)
-
-
-@router.get("/{template_id}/versions/{version_id}/analysis-status", response_model=TemplateWorkspaceResult)
-def workspace_status(template_id: UUID, version_id: UUID,
-                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
-    Repository.get_managed(db, user, template_id)
-    version = Repository.get_version(db, user, template_id, version_id, include_managed=True)
-    return {"version_id": version.id, "analysis_status": version.analysis_status,
-            "activated": version.activated_at is not None}
-
-
 @router.post("/{template_id}/format", response_model=TemplateFormatResponse)
 def format_template(template_id: UUID, data: TemplateFormatRequest,
                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
