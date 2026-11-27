@@ -101,11 +101,14 @@ class DocumentAssociationService:
                 ).exists(),
             ))
         total = query.count()
-        items = query.order_by(Document.updated_at.desc(), Document.id.desc()).offset(
+        ordering = [Document.updated_at.desc(), Document.id.desc()]
+        if case_id is not None:
+            ordering.insert(0, Document.is_primary_case_document.desc())
+        items = query.order_by(*ordering).offset(
             (page - 1) * page_size
         ).limit(page_size).all()
         pages = (total + page_size - 1) // page_size
         from app.schemas.document import LinkedDocumentResponse
-        return {"items": [LinkedDocumentResponse.model_validate(item) for item in items],
+        return {"items": [LinkedDocumentResponse.model_validate(item).model_copy(update={"can_delete": cls.can_manage(item, user) and not item.is_primary_case_document}) for item in items],
                 "pagination": {"page": page, "page_size": page_size, "total_records": total,
                 "total_pages": pages, "has_next": page < pages, "has_previous": page > 1}}
