@@ -4,7 +4,8 @@ from hashlib import sha256
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, func
+from app.models.document_format_version import DocumentFormatVersion
 
 from app.models.document import Document
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
@@ -103,7 +104,7 @@ class CaseTemplateCompletion:
             raise
 
     @classmethod
-    def complete(cls, db, user, case_id, *, refresh=False, finalize=False, expected_refresh_token=None):
+    def complete(cls, db, user, case_id, *, refresh=False, finalize=False, expected_refresh_token=None, preserve_manual_edits=False):
         try:
             case, client, version, doc = cls._load(db, user, case_id, write=True)
             state = cls._state(db, case, client, version, doc)
@@ -112,10 +113,24 @@ class CaseTemplateCompletion:
             if refresh:
                 if expected_refresh_token != state["refresh_token"]:
                     raise HTTPException(409, "Document or case details changed. Reload the preview before refreshing.")
-                if state["manual_edits_detected"]:
-                    raise HTTPException(409, "Primary document has manual edits; refresh would overwrite them.")
+                if state["manual_edits_detected"] and not preserve_manual_edits:
+                    raise HTTPException(409, "Primary document has manual edits; preserve them before refreshing.")
                 if not state["refresh_required"]:
                     raise HTTPException(409, "Document is already up to date.")
+                if state["manual_edits_detected"]:
+                    from app.services.document_formatting_service import sanitize_editor_html
+                    html, plain = sanitize_editor_html(doc.content)
+                    if html != doc.content:
+                        raise HTTPException(409, "Current content cannot be preserved exactly by the version editor. Refresh blocked.")
+                    latest = db.scalar(select(func.max(DocumentFormatVersion.version_number)).where(DocumentFormatVersion.document_id == doc.id)) or 0
+                    saved = DocumentFormatVersion(document_id=doc.id, version_number=latest + 1,
+                        content_html=html, content_json={"blocks": [{"type": "paragraph", "text": plain}]},
+                        legal_metadata={"formatting_mode": doc.formatting_mode, "jurisdiction": doc.jurisdiction,
+                            "legal_category": doc.legal_category, "document_type": doc.document_type,
+                            "source": "pre_template_refresh"},
+                        created_by=ClientService.require_permission(user, "cases.update")[1])
+                    db.add(saved)
+                    db.flush()
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
                 doc.backup_status = "not_backed_up"
