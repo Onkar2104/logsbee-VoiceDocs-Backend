@@ -136,7 +136,7 @@ def test_revision_copies_source_without_mutating_active_version(monkeypatch):
                    active_content_variant="formatted")
     before = vars(source).copy()
     db = Mock()
-    db.scalar.side_effect = [source, 4]
+    db.scalar.side_effect = [source, None, 4]
     revision = LegalTemplateWorkspace.create_revision(db, None, template.id, source.id)
     assert revision.id != source.id
     assert revision.version_number == 5
@@ -190,3 +190,19 @@ def test_revision_archived_template_rejected(monkeypatch):
     assert exc.value.status_code == 409
     db.scalar.assert_not_called()
     db.add.assert_not_called()
+
+
+def test_revision_duplicate_draft_rejected_without_overwriting(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="published")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    source = draft(activated_at=object())
+    existing = draft(original_content_html="<p>Edited draft</p>")
+    before = vars(existing).copy()
+    db = Mock()
+    db.scalar.side_effect = [source, existing]
+    with pytest.raises(HTTPException) as exc:
+        LegalTemplateWorkspace.create_revision(db, None, template.id, source.id)
+    assert exc.value.status_code == 409
+    assert vars(existing) == before
+    db.add.assert_not_called()
+    db.flush.assert_not_called()
