@@ -162,11 +162,16 @@ def update_template_details(case_id: uuid.UUID, data: CaseTemplateDetailsUpdate,
     return CaseTemplateCompletion.update(db, user, case_id, data.values)
 
 
+class TemplateRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 @router.post("/cases/{case_id}/template-refresh")
-def refresh_template_document(case_id: uuid.UUID, db: Session = Depends(get_db),
+def refresh_template_document(case_id: uuid.UUID, data: TemplateRefreshRequest, db: Session = Depends(get_db),
                               user: LogsbeeUserContext = Depends(get_current_user)):
     from app.services.case_template_completion import CaseTemplateCompletion
-    result = CaseTemplateCompletion.complete(db, user, case_id, refresh=True)
+    result = CaseTemplateCompletion.complete(db, user, case_id, refresh=True, expected_refresh_token=data.refresh_token)
     from app.services.case_document_backup import backup_committed_case_document
     backup_committed_case_document(db, user, result["primary_document_id"])
     return result
