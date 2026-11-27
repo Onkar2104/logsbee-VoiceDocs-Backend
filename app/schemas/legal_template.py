@@ -181,6 +181,7 @@ class TemplateSelectionResponse(BaseModel):
 
 
 class TemplatePreviewResponse(BaseModel):
+    field_schema: TemplateFieldSchema | None = None
     content_html: str | None = None
     errors: dict[str, str] = Field(default_factory=dict)
     missing_required: list[str] = Field(default_factory=list)
