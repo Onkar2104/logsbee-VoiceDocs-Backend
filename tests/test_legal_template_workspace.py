@@ -125,3 +125,68 @@ def test_activation_without_review(monkeypatch):
 def test_workspace_schema_rejects_extra_fields():
     with pytest.raises(ValueError):
         TemplateWorkspaceSave(original_content_html=SOURCE, activated=True)
+
+
+def test_revision_copies_source_without_mutating_active_version(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="published")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    source = draft(activated_at=object(), analysis_status="completed",
+                   analysis_content_hash=DIGEST, analyzed_at=object(),
+                   formatted_content_html="<h1>Name:</h1>",
+                   active_content_variant="formatted")
+    before = vars(source).copy()
+    db = Mock()
+    db.scalar.side_effect = [source, 4]
+    revision = LegalTemplateWorkspace.create_revision(db, None, template.id, source.id)
+    assert revision.id != source.id
+    assert revision.version_number == 5
+    assert revision.original_content_html == source.original_content_html
+    assert revision.formatted_content_html == source.formatted_content_html
+    assert revision.active_content_variant == "formatted"
+    assert revision.language_code == source.language_code
+    assert revision.analysis_status == "pending"
+    assert revision.activated_at is None
+    assert revision.analysis_content_hash is None
+    assert vars(source) == before
+    assert template.status == "published"
+    assert Repository.is_usable_version(SimpleNamespace(template_scope="custom"), source)
+    assert not Repository.is_usable_version(SimpleNamespace(template_scope="custom"), revision)
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_revision_access_denied(monkeypatch, status):
+    monkeypatch.setattr(Repository, "get_managed", Mock(side_effect=HTTPException(status)))
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        LegalTemplateWorkspace.create_revision(db, None, uuid4(), uuid4())
+    assert exc.value.status_code == status
+    db.scalar.assert_not_called()
+    db.add.assert_not_called()
+
+
+@pytest.mark.parametrize("source,status", [
+    (None, 404),
+    (draft(), 409),
+    (draft(activated_at=object(), original_content_html=None), 409),
+])
+def test_revision_invalid_source(monkeypatch, source, status):
+    template = SimpleNamespace(id=uuid4(), status="published")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    db.scalar.return_value = source
+    with pytest.raises(HTTPException) as exc:
+        LegalTemplateWorkspace.create_revision(db, None, template.id, uuid4())
+    assert exc.value.status_code == status
+    db.add.assert_not_called()
+
+
+def test_revision_archived_template_rejected(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="archived")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        LegalTemplateWorkspace.create_revision(db, None, template.id, uuid4())
+    assert exc.value.status_code == 409
+    db.scalar.assert_not_called()
+    db.add.assert_not_called()
