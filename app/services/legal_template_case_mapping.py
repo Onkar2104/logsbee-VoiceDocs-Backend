@@ -35,7 +35,7 @@ def map_case_fields(case: ClientCase, field_schema: dict, *, account_id: UUID,
     }
     result = {}
     for field in schema.fields:
-        if field.key.startswith("case."):
+        if field.key.startswith("case.") and not field.sensitive:
             value = allowed[field.key]
             result[field.key] = value.isoformat() if isinstance(value, date) else (
                 value.strip() or None if isinstance(value, str) else None
