@@ -417,7 +417,7 @@ def set_active_document_version(document_id: uuid.UUID, version_id: uuid.UUID, d
 
 @router.post("/", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 def create_document(data: DocumentCreate, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
-    return DocumentService.create(db, data, user)
+    return _document_response(db, DocumentService.create(db, data, user), user)
 
 
 @router.get("/")
@@ -522,7 +522,32 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
         share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
         can_edit = bool(share and share.edit_request_status == "approved")
     response = DocumentResponse.model_validate(document)
-    return response.model_copy(update={"can_edit": can_edit})
+    from app.services.case_service import CaseService
+    from app.services.client_service import ClientService
+
+    association = DocumentAssociationService.get(db, user, document.id)
+    can_manage = DocumentAssociationService.can_manage(document, user)
+    metadata = {
+        "can_edit": can_edit,
+        "can_delete": can_manage and not document.is_primary_case_document,
+        "can_manage_association": association["can_manage"],
+        "association_hidden": association["association_hidden"],
+        "client_id": association["client_id"],
+        "case_id": association["case_id"],
+    }
+    if association["case_id"] is not None:
+        case, client = CaseService.get_visible(db, user, association["case_id"])
+        metadata["case_title"] = case.case_title
+        if document.is_primary_case_document:
+            metadata["template_completion_status"] = case.template_completion_status
+            if can_manage and not case.is_archived and not client.is_archived:
+                try:
+                    CaseService.get_visible(db, user, case.id, "cases.update")
+                    metadata["can_complete_case"] = True
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+    return response.model_copy(update=metadata)
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
