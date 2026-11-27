@@ -17,6 +17,90 @@ from app.services.legal_template_analysis_validation import parse_source, compil
 logger = logging.getLogger(__name__)
 
 
+RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "required": [
+        "field_schema",
+        "insertions"
+    ],
+    "properties": {
+        "field_schema": {
+            "type": "OBJECT",
+            "required": [
+                "schema_version",
+                "fields"
+            ],
+            "properties": {
+                "schema_version": {
+                    "type": "INTEGER"
+                },
+                "fields": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "required": [
+                            "key",
+                            "label",
+                            "field_type",
+                            "required",
+                            "sensitive"
+                        ],
+                        "properties": {
+                            "key": {
+                                "type": "STRING"
+                            },
+                            "label": {
+                                "type": "STRING"
+                            },
+                            "field_type": {
+                                "type": "STRING",
+                                "enum": [
+                                    "text",
+                                    "textarea",
+                                    "date",
+                                    "integer",
+                                    "decimal",
+                                    "boolean",
+                                    "address"
+                                ]
+                            },
+                            "required": {
+                                "type": "BOOLEAN"
+                            },
+                            "sensitive": {
+                                "type": "BOOLEAN"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "insertions": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "required": [
+                    "node",
+                    "offset",
+                    "key"
+                ],
+                "properties": {
+                    "node": {
+                        "type": "INTEGER"
+                    },
+                    "offset": {
+                        "type": "INTEGER"
+                    },
+                    "key": {
+                        "type": "STRING"
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 def analyze_template(html: str, language: str):
     try:
         source = parse_source(html)
@@ -52,7 +136,8 @@ def analyze_template(html: str, language: str):
         "contents": [{"role": "user", "parts": [{"text": json.dumps({
             "language": language, "client_fields": PROFILE_FIELDS, "case_fields": CASE_FIELDS,
             "text_nodes": source.nodes}, ensure_ascii=False)}]}],
-        "generationConfig": {"responseMimeType": "application/json"},
+        "generationConfig": {"responseMimeType": "application/json",
+                             "responseSchema": RESPONSE_SCHEMA},
     }
     attempts = ("gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_MODEL)
     last_status = 502
