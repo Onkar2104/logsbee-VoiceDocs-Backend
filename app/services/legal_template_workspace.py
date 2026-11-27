@@ -66,3 +66,26 @@ class LegalTemplateWorkspace:
         version.review_notes = None
         db.flush()
         return version
+
+    @classmethod
+    def create_revision(cls, db, user, template_id, version_id):
+        """Copy source content into a new, unactivated workspace draft."""
+        template = Repository.get_managed(db, user, template_id, lock=True)
+        if template.status == "archived":
+            raise HTTPException(409, "Archived templates cannot be edited.")
+        source = db.scalar(select(LegalTemplateVersion).where(
+            LegalTemplateVersion.template_id == template.id,
+            LegalTemplateVersion.id == version_id,
+        ))
+        if source is None:
+            raise HTTPException(404, "Template version not found.")
+        if source.activated_at is None and source.published_at is None:
+            raise HTTPException(409, "Edit the existing draft instead.")
+        if source.original_content_html is None:
+            raise HTTPException(409, "Legacy templates require a new reusable source.")
+        return cls.save_draft(
+            db, user, template_id, language_code=source.language_code,
+            original_content_html=source.original_content_html,
+            formatted_content_html=source.formatted_content_html,
+            active_content_variant=source.active_content_variant,
+        )
