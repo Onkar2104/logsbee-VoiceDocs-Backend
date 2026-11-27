@@ -56,7 +56,7 @@ def migrated_connection():
         with engine.connect() as conn:
             transaction = conn.begin()
             try:
-                assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0028_legal_case_templates"
+                assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0030_template_query_indexes"
                 yield conn
             finally:
                 transaction.rollback()
@@ -69,6 +69,9 @@ def test_migrated_schema(migrated_connection):
     assert {"legal_templates", "legal_template_versions", "case_template_details"} <= set(inspector.get_table_names())
     assert {"date_of_birth", "address", "occupation", "aadhaar_encrypted", "aadhaar_last_four"} <= {c["name"] for c in inspector.get_columns("clients")}
     assert "uq_documents_primary_case" in {i["name"] for i in inspector.get_indexes("documents")}
+    assert {"ix_template_account_scope_created", "ix_template_category_type_kind"} <= {i["name"] for i in inspector.get_indexes("legal_templates")}
+    assert "ix_template_published_language_version" in {i["name"] for i in inspector.get_indexes("legal_template_versions")}
+    assert "published_at" in {c["name"] for c in inspector.get_columns("legal_template_versions")}
 
 
 def test_duplicate_system_primary_rejected(migrated_connection):
