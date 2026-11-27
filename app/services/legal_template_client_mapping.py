@@ -23,7 +23,7 @@ def map_client_fields(
     if client.is_archived:
         raise ValueError("Archived clients cannot populate new templates")
     schema = TemplateFieldSchema.model_validate(field_schema)
-    requested = {field.key for field in schema.fields if field.key.startswith("client.")}
+    requested = {field.key for field in schema.fields if field.key.startswith("client.") and not field.sensitive}
     result: dict[str, str | None] = {}
     for key in sorted(requested):
         if key == "client.full_name":
