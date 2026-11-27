@@ -12,6 +12,7 @@ from app.schemas.legal_template import (
     TemplatePreviewRequest, TemplateTranslationRequest, TemplateResponse,
     TemplateVersionResponse, TemplateListResponse, TemplateVersionListResponse,
     TemplateSelectionResponse, TemplatePreviewResponse,
+    TemplateWorkspaceSave, TemplateWorkspaceResult,
 )
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_service import LegalTemplateService as Service
@@ -20,6 +21,8 @@ from app.services.legal_template_versions import LegalTemplateVersions as Versio
 from app.services.legal_template_publication import LegalTemplatePublication as Publication
 from app.services.legal_template_preview import LegalTemplatePreview as Preview
 from app.services.legal_template_translation import LegalTemplateTranslation as Translation
+
+from app.services.legal_template_workspace_analysis import WorkspaceAnalysis
 
 router = APIRouter(prefix="/templates", tags=["Legal Templates"])
 
@@ -141,3 +144,24 @@ def languages(template_id: UUID, db: Session = Depends(get_db),
 def translate(template_id: UUID, data: TemplateTranslationRequest, db: Session = Depends(get_db),
               user: LogsbeeUserContext = Depends(get_current_user)):
     return write(db, Translation.create_system_translation, user, template_id, data)
+
+
+@router.put("/{template_id}/workspace", response_model=TemplateWorkspaceResult)
+def save_workspace(template_id: UUID, data: TemplateWorkspaceSave,
+                   db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return WorkspaceAnalysis.save_and_analyze(db, user, template_id, **data.model_dump())
+
+
+@router.post("/{template_id}/versions/{version_id}/analyze", response_model=TemplateWorkspaceResult)
+def analyze_workspace(template_id: UUID, version_id: UUID,
+                      db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return WorkspaceAnalysis.analyze_saved(db, user, template_id, version_id)
+
+
+@router.get("/{template_id}/versions/{version_id}/analysis-status", response_model=TemplateWorkspaceResult)
+def workspace_status(template_id: UUID, version_id: UUID,
+                     db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    Repository.get_managed(db, user, template_id)
+    version = Repository.get_version(db, user, template_id, version_id, include_managed=True)
+    return {"version_id": version.id, "analysis_status": version.analysis_status,
+            "activated": version.activated_at is not None}
