@@ -159,3 +159,36 @@ def test_ai_bounded_attempts(monkeypatch, status, count, expected):
         analysis.analyze_template("<p>Name:</p>", "en")
     assert exc.value.status_code == expected
     assert len(calls) == count
+
+
+@pytest.mark.parametrize("alias,canonical", [
+    ("details.date_of_marriage", "details.marriage_date"),
+    ("details.grounds_for_divorce", "details.divorce_grounds"),
+    ("details.divorce_reasons", "details.divorce_grounds"),
+])
+def test_canonical_field_alias(alias, canonical):
+    result = compile_analysis("<p>Fact:</p>", plan("Fact:", key=alias))
+    assert result["field_schema"]["fields"][0]["key"] == canonical
+    assert "{{" + canonical + "}}" in result["content_html"]
+
+
+def test_canonical_collision_rejected():
+    data = plan("Fact:", key="details.date_of_marriage")
+    data["field_schema"]["fields"].append(
+        dict(data["field_schema"]["fields"][0], key="details.marriage_date"))
+    with pytest.raises(ValueError, match="canonical field collision"):
+        compile_analysis("<p>Fact:</p>", data)
+
+
+@pytest.mark.parametrize("label", ["पूर्ण नाव", "पूरा नाम", "Full name"])
+def test_terminal_colon_position(label):
+    result = compile_analysis(f"<p>{label}:</p>", plan(label))
+    assert label + ": {{client.full_name}}" in result["content_html"]
+
+
+def test_localized_label_preserved():
+    result = compile_analysis("<p>विवाहाची तारीख:</p>",
+                              plan("विवाहाची तारीख:", key="details.date_of_marriage",
+                                   field_type="date"))
+    assert result["field_schema"]["fields"][0]["label"] == "विवाहाची तारीख:"
+    assert result["field_schema"]["fields"][0]["field_type"] == "date"
