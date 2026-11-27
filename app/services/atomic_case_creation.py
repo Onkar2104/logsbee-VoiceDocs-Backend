@@ -1,0 +1,85 @@
+"""Atomic database creation; external backup must run after commit."""
+from datetime import datetime, timezone
+from fastapi import HTTPException
+
+from app.models.client import ClientCase, CaseAssignment
+from app.schemas.case import CaseCreationResponse
+from app.services.client_service import ClientService
+from app.services.case_service import CaseService
+from app.services.case_creation_preview import CaseCreationPreview
+from app.services.case_creation_profile import CaseCreationProfile
+from app.services.case_creation_details import CaseCreationDetails
+from app.services.case_primary_document import CasePrimaryDocument
+from app.services.case_template_selection import CaseTemplateSelectionService
+from app.services.payment_service import PaymentService
+from app.integrations.logsbee.client import logsbee_client
+
+
+class AtomicCaseCreation:
+    @classmethod
+    def create(cls, db, user, client_id, data, access_token):
+        try:
+            account_id, actor_id, admin = ClientService.require_permission(user, "cases.create")
+            client = ClientService.get_visible(db, user, client_id, "cases.create", lock=True)
+            CaseService.require_active(client)
+            if data.payment_details is not None and not admin:
+                raise HTTPException(403, "Only administrators can configure initial payments.")
+            targets = set(data.initial_lawyer_ids)
+            if targets:
+                ClientService.get_visible(db, user, client_id, "clients.assign", lock=True)
+                for target in sorted(targets):
+                    member = logsbee_client.get_member_summary(access_token, target)
+                    if not member or member.get("account_id") != str(account_id) or member.get("id") != str(target):
+                        raise HTTPException(404, "Lawyer not found in your organization.")
+                    if member.get("can_view_clients") is not True or member.get("can_view_cases") is not True:
+                        raise HTTPException(422, "Lawyer requires clients.view and cases.view permissions.")
+            preview = None
+            version = None
+            if data.template is not None:
+                ClientService.get_visible(db, user, client_id, "clients.view", lock=True)
+                preview = CaseCreationPreview.prepare(db, user, client_id, data, lock=True)
+                if preview["errors"]:
+                    raise HTTPException(422, preview["errors"])
+                if data.template.mode == "finalize" and not preview["ready_to_finalize"]:
+                    raise HTTPException(422, "Required template fields are missing.")
+                data = data.model_copy(update={"template": data.template.model_copy(update={
+                    "template_id": preview["template_id"], "version_id": preview["version_id"]})})
+                version = CaseTemplateSelectionService.resolve(db, user, data, lock=True)["version"]
+                CaseCreationProfile.apply(db, user, client_id, version.field_schema, preview["profile_updates"])
+            case = ClientCase(account_id=account_id, client_id=client.id, created_by=actor_id,
+                              **data.legacy_case_data().model_dump(exclude={"payment_details"}))
+            if version is not None:
+                case.primary_template_version_id = version.id
+                case.document_language = version.language_code
+                case.template_completion_status = "draft"
+            db.add(case)
+            db.flush()
+            if not admin:
+                targets.add(actor_id)
+            for target in targets:
+                db.add(CaseAssignment(account_id=account_id, client_id=client.id, case_id=case.id,
+                                      user_id=target, assigned_by=actor_id))
+            db.flush()
+            document = None
+            if version is not None:
+                db.info["new_template_cases"] = {case}
+                details = {k: v for k, v in preview["values"].items()
+                           if k.startswith("details.") and v is not None}
+                CaseCreationDetails.save_initial(db, user, case.id, version.field_schema, details)
+                document = CasePrimaryDocument.create(db, user, case.id, data)
+                if data.template.mode == "finalize":
+                    case.template_completion_status = "finalized"
+                    case.finalized_at = datetime.now(timezone.utc)
+                    case.finalized_by = actor_id
+            if data.payment_details is not None:
+                PaymentService.create_initial(db, user, client.id, case.id, data.payment_details)
+            db.flush()
+            result = CaseCreationResponse.model_validate(case).model_copy(update={
+                "primary_document_id": document.id if document else None})
+            ClientService.commit(db)
+            return result
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.info.pop("new_template_cases", None)
