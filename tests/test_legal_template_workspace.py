@@ -206,3 +206,39 @@ def test_revision_duplicate_draft_rejected_without_overwriting(monkeypatch):
     assert vars(existing) == before
     db.add.assert_not_called()
     db.flush.assert_not_called()
+
+
+@pytest.mark.parametrize("variant", ["original", "formatted"])
+def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, variant):
+    from app.models.legal_template import LegalTemplateVersion
+
+    template = SimpleNamespace(id=uuid4(), status="draft")
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    formatted = "<h1>Name:</h1>"
+    selected = formatted if variant == "formatted" else SOURCE
+    monkeypatch.setattr(analysis, "analyze_template", Mock(return_value={
+        "analysis_content_hash": hashlib.sha256(selected.encode()).hexdigest(),
+        "content_html": selected,
+        "field_schema": {"schema_version": 1, "fields": []},
+    }))
+    # Simulate loading the version flushed by save_draft.
+    def scalar(statement):
+        if not db.add.called:
+            return None
+        return db.add.call_args.args[0]
+    db.scalar.side_effect = scalar
+    result = WorkspaceAnalysis.save_and_analyze(
+        db, None, template.id, language_code="en",
+        original_content_html=SOURCE, formatted_content_html=formatted,
+        active_content_variant=variant,
+    )
+    assert result["activated"] is True
+    db.add.assert_called_once()
+    version = db.add.call_args.args[0]
+    assert isinstance(version, LegalTemplateVersion)
+    assert version.original_content_html == SOURCE
+    assert version.formatted_content_html == formatted
+    assert version.content_html == selected
+    assert template.status == "published"
+    analysis.analyze_template.assert_called_once_with(selected, "en")
