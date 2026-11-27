@@ -85,6 +85,10 @@ class DocumentAssociationResponse(DocumentAssociation):
 
 
 class LinkedDocumentResponse(BaseModel):
+    source_type: str = "regular"
+    is_primary_case_document: bool = False
+    document_language: str | None = None
+    can_delete: bool = False
     legal_category: str | None = None
     document_type: str | None = None
     model_config = ConfigDict(from_attributes=True)
