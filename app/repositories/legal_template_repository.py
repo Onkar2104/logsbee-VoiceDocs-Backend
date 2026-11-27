@@ -11,7 +11,8 @@ class LegalTemplateRepository:
     def approved_version_predicate():
         return and_(LegalTemplateVersion.review_status == "approved",
                     LegalTemplateVersion.reviewed_by.is_not(None),
-                    LegalTemplateVersion.reviewed_at.is_not(None))
+                    LegalTemplateVersion.reviewed_at.is_not(None),
+                    LegalTemplateVersion.published_at.is_not(None))
 
     @classmethod
     def usable_predicate(cls, account_id):
