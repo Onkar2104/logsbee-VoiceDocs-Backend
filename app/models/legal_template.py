@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -58,3 +58,28 @@ class LegalTemplateVersion(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class CaseTemplateDetail(Base):
+    __tablename__ = "case_template_details"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["account_id", "client_id", "case_id"],
+            ["client_cases.account_id", "client_cases.client_id", "client_cases.id"],
+            name="fk_template_details_case_account", ondelete="RESTRICT",
+        ),
+        UniqueConstraint("case_id", "field_key", name="uq_case_template_field"),
+        CheckConstraint("(value_json IS NOT NULL AND encrypted_value IS NULL) OR (value_json IS NULL AND encrypted_value IS NOT NULL)", name="ck_case_template_detail_value"),
+        Index("ix_template_details_account_case", "account_id", "case_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    field_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    value_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    encrypted_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
