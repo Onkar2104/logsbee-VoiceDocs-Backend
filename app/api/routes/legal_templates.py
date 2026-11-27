@@ -23,6 +23,7 @@ from app.services.legal_template_preview import LegalTemplatePreview as Preview
 from app.services.legal_template_translation import LegalTemplateTranslation as Translation
 
 from app.services.legal_template_workspace_analysis import WorkspaceAnalysis
+from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_formatting import format_template_content
 
 router = APIRouter(prefix="/templates", tags=["Legal Templates"])
@@ -177,3 +178,9 @@ def format_template(template_id: UUID, data: TemplateFormatRequest,
     # Release the read transaction before the external formatting request.
     db.rollback()
     return {"formatted_content_html": format_template_content(data.original_content_html)}
+
+
+@router.post("/{template_id}/versions/{version_id}/revision", response_model=TemplateVersionResponse, status_code=201)
+def create_workspace_revision(template_id: UUID, version_id: UUID,
+                              db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return write(db, LegalTemplateWorkspace.create_revision, user, template_id, version_id)
