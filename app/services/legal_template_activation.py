@@ -1,4 +1,4 @@
-"""Activate analyzed custom versions without claiming lawyer review."""
+"""Activate saved custom versions without claiming lawyer review."""
 import hashlib
 
 from fastapi import HTTPException
@@ -8,6 +8,7 @@ from app.models.client import utc_now
 from app.models.legal_template import LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.legal_template_analysis_validation import parse_source
 
 
 class LegalTemplateActivation:
@@ -26,17 +27,28 @@ class LegalTemplateActivation:
         if version.activated_at is not None:
             return version
         if (version.review_status != "draft" or version.published_at is not None
-                or version.analysis_status != "completed" or version.analyzed_at is None
                 or version.original_content_html is None):
-            raise HTTPException(409, "Complete workspace analysis before activation.")
+            raise HTTPException(409, "Save workspace content before activation.")
         source = (version.formatted_content_html if version.active_content_variant == "formatted"
                   else version.original_content_html)
-        if source is None or hashlib.sha256(source.encode("utf-8")).hexdigest() != version.analysis_content_hash:
-            raise HTTPException(409, "Template analysis is outdated.")
+        if not source:
+            raise HTTPException(422, "Template content is required.")
         try:
-            validate_placeholders(version.content_html, version.field_schema)
+            parsed = parse_source(source)
+            if not any(node.strip() for node in parsed.nodes):
+                raise ValueError("Empty template.")
+            if version.analysis_status == "completed":
+                if hashlib.sha256(source.encode("utf-8")).hexdigest() != version.analysis_content_hash:
+                    raise ValueError("Outdated analysis.")
+                validate_placeholders(version.content_html, version.field_schema)
+            else:
+                version.content_html = source
+                version.field_schema = {"schema_version": 1, "fields": []}
+                version.analysis_status = "pending"
+                version.analysis_content_hash = None
+                version.analyzed_at = None
         except ValueError as exc:
-            raise HTTPException(422, "Invalid analyzed template.") from exc
+            raise HTTPException(422, "Invalid reusable template content.") from exc
         version.activated_at = utc_now()
         template.status = "published"
         db.flush()
