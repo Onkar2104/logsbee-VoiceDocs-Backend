@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
-from app.schemas.legal_template import TemplateCreate
+from app.schemas.legal_template import TemplateCreate, TemplateUpdate
 from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_supporting_template_drafts import SUPPORTING_TYPES
 from app.services.legal_template_placeholders import validate_placeholders
@@ -48,3 +48,22 @@ class LegalTemplateManagement:
         db.add(version)
         db.flush()
         return {"template": template, "version": version}
+
+
+    @classmethod
+    def update_custom(cls, db, user, template_id, data: TemplateUpdate):
+        template = Repository.get_managed(db, user, template_id, lock=True)
+        if template.status == "archived":
+            raise HTTPException(409, "Archived templates cannot be edited.")
+        template.name = data.name
+        db.flush()
+        return template
+
+    @classmethod
+    def archive_custom(cls, db, user, template_id):
+        """Idempotent soft deletion; retain versions and document references."""
+        template = Repository.get_managed(db, user, template_id, lock=True)
+        if template.status != "archived":
+            template.status = "archived"
+            db.flush()
+        return template
