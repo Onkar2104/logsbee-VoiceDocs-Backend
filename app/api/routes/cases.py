@@ -30,7 +30,10 @@ def create_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = D
                 user: LogsbeeUserContext = Depends(get_current_user),
                 access_token: str = Depends(get_access_token)):
     from app.services.atomic_case_creation import AtomicCaseCreation
-    return AtomicCaseCreation.create(db, user, client_id, data, access_token)
+    result = AtomicCaseCreation.create(db, user, client_id, data, access_token)
+    from app.services.case_document_backup import backup_committed_case_document
+    backup_committed_case_document(db, user, result.primary_document_id)
+    return result
 
 
 @router.post("/clients/{client_id}/cases/template-preview")
@@ -163,7 +166,10 @@ def update_template_details(case_id: uuid.UUID, data: CaseTemplateDetailsUpdate,
 def refresh_template_document(case_id: uuid.UUID, db: Session = Depends(get_db),
                               user: LogsbeeUserContext = Depends(get_current_user)):
     from app.services.case_template_completion import CaseTemplateCompletion
-    return CaseTemplateCompletion.complete(db, user, case_id, refresh=True)
+    result = CaseTemplateCompletion.complete(db, user, case_id, refresh=True)
+    from app.services.case_document_backup import backup_committed_case_document
+    backup_committed_case_document(db, user, result["primary_document_id"])
+    return result
 
 
 @router.post("/cases/{case_id}/finalize")
