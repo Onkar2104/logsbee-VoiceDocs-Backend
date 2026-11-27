@@ -139,7 +139,7 @@ def remove_lawyer(case_id: uuid.UUID, user_id: uuid.UUID,
 
 
 from pydantic import BaseModel, ConfigDict, Field
-from app.schemas.legal_template import InputValue
+from app.schemas.legal_template import InputValue, TemplateListResponse
 
 
 class CaseTemplateDetailsUpdate(BaseModel):
@@ -177,3 +177,21 @@ def finalize_case(case_id: uuid.UUID, db: Session = Depends(get_db),
                   user: LogsbeeUserContext = Depends(get_current_user)):
     from app.services.case_template_completion import CaseTemplateCompletion
     return CaseTemplateCompletion.complete(db, user, case_id, finalize=True)
+
+
+@router.get("/cases/{case_id}/supporting-templates", response_model=TemplateListResponse)
+def list_supporting_templates(
+    case_id: uuid.UUID,
+    page: int = Query(1, ge=1, le=100000),
+    page_size: int = Query(10, ge=1, le=100),
+    language_code: str | None = Query(None, min_length=2, max_length=35),
+    template_scope: Literal["system", "custom"] | None = None,
+    search: str | None = Query(None, max_length=255),
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from app.services.case_supporting_templates import CaseSupportingTemplates
+    return CaseSupportingTemplates.list(
+        db, user, case_id, page=page, page_size=page_size,
+        language_code=language_code, template_scope=template_scope, search=search,
+    )
