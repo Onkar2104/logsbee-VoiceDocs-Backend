@@ -195,3 +195,54 @@ def list_supporting_templates(
         db, user, case_id, page=page, page_size=page_size,
         language_code=language_code, template_scope=template_scope, search=search,
     )
+
+
+from app.schemas.legal_template import TemplateRequest, TemplatePreviewRequest, TemplatePreviewResponse
+from pydantic import field_validator
+
+
+class SupportingDocumentPreviewRequest(TemplateRequest):
+    template_id: uuid.UUID
+    version_id: uuid.UUID
+    values: dict[str, InputValue] = Field(default_factory=dict, max_length=200)
+
+    @field_validator("values")
+    @classmethod
+    def limit_values(cls, values):
+        return TemplatePreviewRequest.limit_values(values)
+
+
+class SupportingDocumentCreateRequest(SupportingDocumentPreviewRequest):
+    title: str = Field(min_length=1, max_length=255)
+    mode: Literal["draft", "finalize"] = "draft"
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        if not value.strip():
+            raise ValueError("Document title is required.")
+        return value.strip()
+
+
+class CaseDocumentCreated(BaseModel):
+    document_id: uuid.UUID
+
+
+@router.post("/cases/{case_id}/supporting-documents/preview", response_model=TemplatePreviewResponse)
+def preview_supporting_document(case_id: uuid.UUID, data: SupportingDocumentPreviewRequest,
+                                db: Session = Depends(get_db),
+                                user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_supporting_preview import CaseSupportingPreview
+    return CaseSupportingPreview.prepare(db, user, case_id, data.template_id,
+                                         data.version_id, data.values)
+
+
+@router.post("/cases/{case_id}/supporting-documents", response_model=CaseDocumentCreated, status_code=201)
+def create_supporting_document(case_id: uuid.UUID, data: SupportingDocumentCreateRequest,
+                               db: Session = Depends(get_db),
+                               user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_supporting_document import CaseSupportingDocument
+    from app.services.case_document_backup import backup_committed_case_document
+    document_id = CaseSupportingDocument.create(db, user, case_id, data)
+    backup_committed_case_document(db, user, document_id)
+    return {"document_id": document_id}
