@@ -1195,7 +1195,7 @@ def test_gemini_fallback_timeout_preserves_primary_failure_classification(
     if expected_status == 503:
         assert "temporarily unavailable" in error.value.detail
     else:
-        assert "temporarily unavailable" in error.value.detail
+        assert "timed out" in error.value.detail
 
 
 def test_divorce_petition_layout_normalizer_removes_duplicate_relief_heading_and_joins_honorific():
