@@ -73,4 +73,4 @@ class CaseCreationPreview:
         return {**rendered, **missing, "values": checked["values"],
                 "template_id": template.id, "version_id": version.id,
                 "document_language": version.language_code,
-                "profile_updates": profile_updates}
+                "profile_updates": profile_updates, "field_schema": safe_schema}
