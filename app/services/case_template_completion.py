@@ -9,6 +9,7 @@ from app.models.document_format_version import DocumentFormatVersion
 
 from app.models.document import Document
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
+from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.services.case_service import CaseService
 from app.services.client_service import ClientService
@@ -38,7 +39,7 @@ class CaseTemplateCompletion:
             raise HTTPException(409, "Pinned template is unavailable.")
         version, template = row
         entry = resolve_case_template(case.legal_category, case.case_type)
-        if (version.review_status != "approved" or not version.reviewed_by or not version.reviewed_at
+        if (not Repository.is_usable_version(template, version)
                 or version.language_code != case.document_language
                 or template.template_kind != "primary"
                 or not ((template.template_scope == "system" and template.account_id is None)
