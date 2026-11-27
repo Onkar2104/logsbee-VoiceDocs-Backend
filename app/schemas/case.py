@@ -1,3 +1,4 @@
+from app.schemas.payment import InitialPaymentDetails
 import uuid
 from datetime import date, datetime
 from typing import Literal
@@ -30,6 +31,7 @@ class CaseFields(BaseModel):
 
 
 class CaseCreate(CaseFields):
+    payment_details: InitialPaymentDetails | None = None
     legal_category: str | None = Field(default=None, max_length=100)
     case_title: str = Field(min_length=1, max_length=255)
     case_type: str = Field(min_length=1, max_length=100)

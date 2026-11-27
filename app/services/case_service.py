@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from fastapi import HTTPException
 
-from app.models.client import ClientCase, CaseAssignment
+from app.models.client import ClientCase, CaseAssignment, ClientAssignment
 from app.repositories.case_repository import CaseRepository
 from app.schemas.case import validate_dates
 from app.services.client_service import ClientService
@@ -15,12 +15,14 @@ class CaseService:
 
     @classmethod
     def get_visible(cls, db, user, case_id, permission="cases.view", lock=False):
-        account_id, _, _ = ClientService.require_permission(user, permission)
+        account_id, user_id, admin = ClientService.require_permission(user, permission)
         case = CaseRepository.get(db, account_id, case_id)
         if case is None:
             raise HTTPException(404, "Case not found.")
         # Lock parent first, matching assignment and client archive operations.
         client = ClientService.get_visible(db, user, case.client_id, permission, lock=lock)
+        if not admin and not (db.query(ClientAssignment).filter_by(account_id=account_id, client_id=case.client_id, user_id=user_id).first() or db.query(CaseAssignment).filter_by(account_id=account_id, client_id=case.client_id, case_id=case.id, user_id=user_id).first()):
+            raise HTTPException(404, "Case not found.")
         if lock:
             db.refresh(case)
         return case, client
@@ -30,11 +32,21 @@ class CaseService:
         account_id, user_id, admin = ClientService.require_permission(user, "cases.create")
         client = ClientService.get_visible(db, user, client_id, "cases.create", lock=True)
         cls.require_active(client)
-        case = ClientCase(account_id=account_id, client_id=client.id, created_by=user_id, **data.model_dump())
+        case = ClientCase(account_id=account_id, client_id=client.id, created_by=user_id, **data.model_dump(exclude={'payment_details'}))
         db.add(case)
         db.flush()
         if not admin:
             db.add(CaseAssignment(account_id=account_id, client_id=client.id, case_id=case.id, user_id=user_id, assigned_by=user_id))
+        if data.payment_details is not None:
+            if not admin:
+                raise HTTPException(403, "Only administrators can configure initial payments.")
+            from app.services.payment_service import PaymentService
+            try:
+                db.flush()
+                PaymentService.create_initial(db, user, client.id, case.id, data.payment_details)
+            except Exception:
+                db.rollback()
+                raise
         ClientService.commit(db)
         db.refresh(case)
         return case

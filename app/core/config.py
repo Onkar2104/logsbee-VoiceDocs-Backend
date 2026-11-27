@@ -18,6 +18,25 @@ class Settings(BaseSettings):
     document_ai_timeout_seconds: float = 180.0
     document_ai_fallback_timeout_seconds: float = 60.0
 
+    voicedocs_reminder_service_token: str = ""
+    payment_email_enabled: bool = False
+    payment_reminder_worker_enabled: bool = False
+    payment_reminder_email_enabled: bool = False
+    payment_reminder_whatsapp_enabled: bool = False
+    whatsapp_access_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_graph_version: str = ""
+    whatsapp_reminder_template: str = ""
+    whatsapp_template_language: str = "en"
+    email_provider: str = "mailjet"
+    gmail_address: str = ""
+    gmail_app_password: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
+    mailjet_apikey_public: str = ""
+    mailjet_apikey_private: str = ""
+    mailjet_sender_email: str = ""
+
     client_file_encryption_key: str = ""
 
     # Google OAuth

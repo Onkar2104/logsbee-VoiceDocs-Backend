@@ -13,3 +13,21 @@ __all__ = [
     "Document", "DocumentShare", "DocumentFormatVersion", "AudioRecording", "GoogleDriveConnection",
     "GoogleOAuthState", "UserPreferences", "UserSettings",
 ]
+
+from app.models.payment import FeeAgreement, CaseHearing, PaymentInstallment, ClientExpense, PaymentTransaction, PaymentAllocation
+
+from app.models.payment_credit import PaymentCreditEvent
+
+from app.models.payment_adjustment import PaymentAdjustment
+
+from app.models.payment_receipt import PaymentReceipt
+
+from app.models.receipt_email import ReceiptEmailAttempt
+
+from app.models.payment_notification import PaymentNotification
+
+from app.models.payment_reminder_settings import PaymentReminderSettings
+
+from app.models.reminder_consent import ReminderConsent
+
+from app.models.reminder_delivery import ReminderDelivery
