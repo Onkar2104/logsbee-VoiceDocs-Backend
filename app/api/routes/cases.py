@@ -36,6 +36,13 @@ def create_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = D
     return result
 
 
+@router.post("/clients/{client_id}/cases/template-prepare")
+def prepare_case_template(client_id: uuid.UUID, data: CaseCreationRequest,
+                          db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_analysis import CaseTemplateAnalysis
+    return CaseTemplateAnalysis.prepare(db, user, client_id, data)
+
+
 @router.post("/clients/{client_id}/cases/template-preview")
 def preview_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = Depends(get_db),
                  user: LogsbeeUserContext = Depends(get_current_user)):
@@ -234,6 +241,13 @@ class SupportingDocumentCreateRequest(SupportingDocumentPreviewRequest):
 
 class CaseDocumentCreated(BaseModel):
     document_id: uuid.UUID
+
+
+@router.post("/cases/{case_id}/supporting-documents/prepare")
+def prepare_supporting_template(case_id: uuid.UUID, data: SupportingDocumentPreviewRequest,
+                                db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_analysis import CaseTemplateAnalysis
+    return CaseTemplateAnalysis.prepare_supporting(db, user, case_id, data.template_id, data.version_id)
 
 
 @router.post("/cases/{case_id}/supporting-documents/preview", response_model=TemplatePreviewResponse)
