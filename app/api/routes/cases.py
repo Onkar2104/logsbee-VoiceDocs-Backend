@@ -246,3 +246,26 @@ def create_supporting_document(case_id: uuid.UUID, data: SupportingDocumentCreat
     document_id = CaseSupportingDocument.create(db, user, case_id, data)
     backup_committed_case_document(db, user, document_id)
     return {"document_id": document_id}
+
+
+class BlankCaseDocumentRequest(TemplateRequest):
+    title: str = Field(min_length=1, max_length=255)
+    language_code: str | None = Field(default=None, min_length=2, max_length=35)
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        if not value.strip():
+            raise ValueError("Document title is required.")
+        return value.strip()
+
+
+@router.post("/cases/{case_id}/blank-documents", response_model=CaseDocumentCreated, status_code=201)
+def create_blank_case_document(case_id: uuid.UUID, data: BlankCaseDocumentRequest,
+                               db: Session = Depends(get_db),
+                               user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_blank_document import CaseBlankDocument
+    from app.services.case_document_backup import backup_committed_case_document
+    document_id = CaseBlankDocument.create(db, user, case_id, data)
+    backup_committed_case_document(db, user, document_id)
+    return {"document_id": document_id}
