@@ -218,3 +218,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Production secrets and isolated test environments
+.env.production
+.env.prod
+.venv-prod/
