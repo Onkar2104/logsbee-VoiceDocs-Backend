@@ -1,8 +1,0 @@
--r requirements-whisper.txt
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0+cpu
-transformers==4.57.6
-accelerate==1.15.0
-huggingface-hub>=0.34.0,<1.0
-tokenizers>=0.22.0,<=0.23.0
-# IndicConformer requires the AI4Bharat NeMo fork; see README.
