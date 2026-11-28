@@ -4,7 +4,6 @@ import wave
 from pathlib import Path
 from threading import Lock
 
-import av
 
 from app.core.config import settings
 
@@ -40,6 +39,8 @@ def _load_model(language: str):
 
 
 def _convert_to_mono_16khz_wav(source_path: str, target_path: str) -> float:
+    import av
+
     sample_rate = 16000
     total_samples = 0
     with av.open(source_path) as container:
