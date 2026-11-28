@@ -1,8 +1,13 @@
+from __future__ import annotations
+
 import os
 import tempfile
 from threading import Lock
 
-from faster_whisper import BatchedInferencePipeline, WhisperModel
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 from app.core.config import settings
 from app.services.indicconformer_service import IndicConformerService
@@ -18,6 +23,8 @@ def get_whisper_model() -> WhisperModel:
     if _model is None:
         with _model_lock:
             if _model is None:
+                from faster_whisper import WhisperModel
+
                 _model = WhisperModel(
                     settings.whisper_model_size,
                     device=settings.whisper_device,
@@ -33,6 +40,8 @@ def get_whisper_pipeline() -> BatchedInferencePipeline:
     if _pipeline is None:
         with _pipeline_lock:
             if _pipeline is None:
+                from faster_whisper import BatchedInferencePipeline
+
                 _pipeline = BatchedInferencePipeline(model=get_whisper_model())
     return _pipeline
 
