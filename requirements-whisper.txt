@@ -1,0 +1,2 @@
+-r requirements-prod.txt
+faster-whisper==1.1.1
