@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies.current_user import get_current_user, get_access_token
 from app.db.session import get_db
-from app.schemas.case import CaseCreate, CaseUpdate, CaseResponse, CaseListResponse, CaseStatus
+from app.schemas.case import CaseCreationRequest, CaseCreationResponse, CaseUpdate, CaseResponse, CaseListResponse, CaseStatus
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.case_service import CaseService
 
@@ -25,10 +25,31 @@ def all_cases(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=10
 
 
 
-@router.post("/clients/{client_id}/cases", response_model=CaseResponse, status_code=201)
-def create_case(client_id: uuid.UUID, data: CaseCreate, db: Session = Depends(get_db),
-                user: LogsbeeUserContext = Depends(get_current_user)):
-    return CaseService.create(db, user, client_id, data)
+@router.post("/clients/{client_id}/cases", response_model=CaseCreationResponse, status_code=201)
+def create_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = Depends(get_db),
+                user: LogsbeeUserContext = Depends(get_current_user),
+                access_token: str = Depends(get_access_token)):
+    from app.services.atomic_case_creation import AtomicCaseCreation
+    result = AtomicCaseCreation.create(db, user, client_id, data, access_token)
+    from app.services.case_document_backup import backup_committed_case_document
+    backup_committed_case_document(db, user, result.primary_document_id)
+    return result
+
+
+@router.post("/clients/{client_id}/cases/template-prepare")
+def prepare_case_template(client_id: uuid.UUID, data: CaseCreationRequest,
+                          db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_analysis import CaseTemplateAnalysis
+    return CaseTemplateAnalysis.prepare(db, user, client_id, data)
+
+
+@router.post("/clients/{client_id}/cases/template-preview")
+def preview_case(client_id: uuid.UUID, data: CaseCreationRequest, db: Session = Depends(get_db),
+                 user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_creation_preview import CaseCreationPreview
+    from app.services.client_service import ClientService
+    ClientService.get_visible(db, user, client_id, "clients.view")
+    return CaseCreationPreview.prepare(db, user, client_id, data)
 
 
 @router.get("/clients/{client_id}/cases", response_model=CaseListResponse)
@@ -122,3 +143,151 @@ def remove_lawyer(case_id: uuid.UUID, user_id: uuid.UUID,
     db.query(CaseAssignment).filter_by(account_id=case.account_id, case_id=case.id, user_id=user_id).delete()
     ClientService.commit(db)
     return Response(status_code=204)
+
+
+from pydantic import BaseModel, ConfigDict, Field
+from app.schemas.legal_template import InputValue, TemplateListResponse
+
+
+class CaseTemplateDetailsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    values: dict[str, InputValue] = Field(max_length=200)
+
+
+@router.get("/cases/{case_id}/template-details")
+def get_template_details(case_id: uuid.UUID, db: Session = Depends(get_db),
+                         user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.inspect(db, user, case_id)
+
+
+@router.patch("/cases/{case_id}/template-details")
+def update_template_details(case_id: uuid.UUID, data: CaseTemplateDetailsUpdate,
+                            db: Session = Depends(get_db),
+                            user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.update(db, user, case_id, data.values)
+
+
+class TemplateRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    preserve_manual_edits: bool = False
+
+
+@router.post("/cases/{case_id}/template-refresh")
+def refresh_template_document(case_id: uuid.UUID, data: TemplateRefreshRequest, db: Session = Depends(get_db),
+                              user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    result = CaseTemplateCompletion.complete(db, user, case_id, refresh=True, expected_refresh_token=data.refresh_token, preserve_manual_edits=data.preserve_manual_edits)
+    from app.services.case_document_backup import backup_committed_case_document
+    backup_committed_case_document(db, user, result["primary_document_id"])
+    from app.services.case_document_backup import backup_committed_case_version
+    backup_committed_case_version(db, user, result["primary_document_id"], result.get("preserved_version_id"))
+    return result
+
+
+@router.post("/cases/{case_id}/finalize")
+def finalize_case(case_id: uuid.UUID, db: Session = Depends(get_db),
+                  user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_completion import CaseTemplateCompletion
+    return CaseTemplateCompletion.complete(db, user, case_id, finalize=True)
+
+
+@router.get("/cases/{case_id}/supporting-templates", response_model=TemplateListResponse)
+def list_supporting_templates(
+    case_id: uuid.UUID,
+    page: int = Query(1, ge=1, le=100000),
+    page_size: int = Query(10, ge=1, le=100),
+    language_code: str | None = Query(None, min_length=2, max_length=35),
+    template_scope: Literal["system", "custom"] | None = None,
+    search: str | None = Query(None, max_length=255),
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from app.services.case_supporting_templates import CaseSupportingTemplates
+    return CaseSupportingTemplates.list(
+        db, user, case_id, page=page, page_size=page_size,
+        language_code=language_code, template_scope=template_scope, search=search,
+    )
+
+
+from app.schemas.legal_template import TemplateRequest, TemplatePreviewRequest, TemplatePreviewResponse
+from pydantic import field_validator
+
+
+class SupportingDocumentPreviewRequest(TemplateRequest):
+    template_id: uuid.UUID
+    version_id: uuid.UUID
+    values: dict[str, InputValue] = Field(default_factory=dict, max_length=200)
+
+    @field_validator("values")
+    @classmethod
+    def limit_values(cls, values):
+        return TemplatePreviewRequest.limit_values(values)
+
+
+class SupportingDocumentCreateRequest(SupportingDocumentPreviewRequest):
+    title: str = Field(min_length=1, max_length=255)
+    mode: Literal["draft", "finalize"] = "draft"
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        if not value.strip():
+            raise ValueError("Document title is required.")
+        return value.strip()
+
+
+class CaseDocumentCreated(BaseModel):
+    document_id: uuid.UUID
+
+
+@router.post("/cases/{case_id}/supporting-documents/prepare")
+def prepare_supporting_template(case_id: uuid.UUID, data: SupportingDocumentPreviewRequest,
+                                db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_template_analysis import CaseTemplateAnalysis
+    return CaseTemplateAnalysis.prepare_supporting(db, user, case_id, data.template_id, data.version_id)
+
+
+@router.post("/cases/{case_id}/supporting-documents/preview", response_model=TemplatePreviewResponse)
+def preview_supporting_document(case_id: uuid.UUID, data: SupportingDocumentPreviewRequest,
+                                db: Session = Depends(get_db),
+                                user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_supporting_preview import CaseSupportingPreview
+    return CaseSupportingPreview.prepare(db, user, case_id, data.template_id,
+                                         data.version_id, data.values)
+
+
+@router.post("/cases/{case_id}/supporting-documents", response_model=CaseDocumentCreated, status_code=201)
+def create_supporting_document(case_id: uuid.UUID, data: SupportingDocumentCreateRequest,
+                               db: Session = Depends(get_db),
+                               user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_supporting_document import CaseSupportingDocument
+    from app.services.case_document_backup import backup_committed_case_document
+    document_id = CaseSupportingDocument.create(db, user, case_id, data)
+    backup_committed_case_document(db, user, document_id)
+    return {"document_id": document_id}
+
+
+class BlankCaseDocumentRequest(TemplateRequest):
+    title: str = Field(min_length=1, max_length=255)
+    language_code: str | None = Field(default=None, min_length=2, max_length=35)
+
+    @field_validator("title")
+    @classmethod
+    def title_required(cls, value):
+        if not value.strip():
+            raise ValueError("Document title is required.")
+        return value.strip()
+
+
+@router.post("/cases/{case_id}/blank-documents", response_model=CaseDocumentCreated, status_code=201)
+def create_blank_case_document(case_id: uuid.UUID, data: BlankCaseDocumentRequest,
+                               db: Session = Depends(get_db),
+                               user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.services.case_blank_document import CaseBlankDocument
+    from app.services.case_document_backup import backup_committed_case_document
+    document_id = CaseBlankDocument.create(db, user, case_id, data)
+    backup_committed_case_document(db, user, document_id)
+    return {"document_id": document_id}

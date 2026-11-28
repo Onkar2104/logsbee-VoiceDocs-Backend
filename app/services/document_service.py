@@ -23,12 +23,13 @@ class DocumentService:
 
     @staticmethod
     def _is_admin(user) -> bool:
-        return bool(user.role and user.role.name.strip().lower() == "admin")
+        return bool(user.role and getattr(user.role, "is_system_role", False) is True and user.role.name.strip().lower() == "admin")
 
     @staticmethod
     def _require_account(user) -> uuid.UUID:
-        if not user.account_id:
-            raise HTTPException(status_code=403, detail="An account-scoped user is required.")
+        if (not user.account_id or not user.account or user.account.id != user.account_id
+                or not user.account.is_active or user.account.is_deleted):
+            raise HTTPException(status_code=403, detail="Active organization membership is required.")
         return uuid.UUID(user.account_id)
 
     @classmethod
@@ -114,7 +115,7 @@ class DocumentService:
             raise
 
     @classmethod
-    def list_for_user(cls, db: Session, user, access_token: str, scope: str = "my", page: int = 1, page_size: int = 10, search: str | None = None, legal_category: str | None = None, document_type: str | None = None):
+    def list_for_user(cls, db: Session, user, access_token: str, scope: str = "my", page: int = 1, page_size: int = 10, search: str | None = None, legal_category: str | None = None, document_type: str | None = None, case_id: uuid.UUID | None = None):
         account_id = cls._require_account(user)
         current_user_id = uuid.UUID(user.id)
 
@@ -137,6 +138,28 @@ class DocumentService:
             )
         else:
             raise HTTPException(status_code=400, detail="Scope must be 'my', 'shared', or 'shared_by_me'.")
+
+        from app.services.case_service import CaseService
+        from app.services.client_service import ClientService
+        from app.services.document_association_service import DocumentAssociationService
+        case_cache = {}
+        def visible_case(identifier):
+            if identifier not in case_cache:
+                try:
+                    case, client = CaseService.get_visible(db, user, identifier)
+                    ClientService.get_visible(db, user, client.id, "clients.view")
+                    case_cache[identifier] = {"case_id": case.id, "case_title": case.case_title,
+                                              "client_id": client.id, "client_name": f"{client.first_name} {client.last_name}".strip()}
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+                    case_cache[identifier] = None
+            return case_cache[identifier]
+
+        if case_id is not None:
+            if visible_case(case_id) is None:
+                raise HTTPException(404, "Case not found.")
+            query = query.filter(Document.case_id == case_id)
 
         # Build filter choices from the complete scope before applying active filters.
         filter_rows = query.with_entities(Document.legal_category, Document.document_type).distinct().all()
@@ -187,6 +210,12 @@ class DocumentService:
                 "shared_by_user_id": None,
                 "shared_by_name": None,
             }
+            item.update({"source_type": document.source_type,
+                         "is_primary_case_document": document.is_primary_case_document,
+                         "document_language": document.document_language,
+                         "can_delete": DocumentAssociationService.can_manage(document, user) and not document.is_primary_case_document})
+            if document.case_id is not None:
+                item.update(visible_case(document.case_id) or {})
             if scope == "shared":
                 share = DocumentRepository.get_share(db, document.id, current_user_id)
                 if share:
@@ -318,6 +347,10 @@ class DocumentService:
 
     @classmethod
     def update(cls, db: Session, document_id: uuid.UUID, data: DocumentUpdate, user):
+        account_id = cls._require_account(user)
+        document = db.query(Document).filter(Document.id == document_id, Document.account_id == account_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+        if document is None:
+            raise HTTPException(404, "Document not found.")
         document = cls._get_visible_document(db, document_id, user)
         if not cls._can_manage(document, user):
             share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
@@ -325,6 +358,8 @@ class DocumentService:
                 raise HTTPException(status_code=403, detail="Edit access has not been approved.")
         changes = data.model_dump(exclude_unset=True)
         metadata_fields = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
+        if document.source_type == "template" and any(key in changes and changes[key] != getattr(document, key) for key in metadata_fields):
+            raise HTTPException(409, "Template legal classification is fixed.")
         if metadata_fields.intersection(changes):
             candidate = {
                 "formatting_mode": changes.get("formatting_mode", document.formatting_mode),
@@ -343,6 +378,8 @@ class DocumentService:
         content = changes.get("content")
         if content is None:
             content = cls._with_content(db, document).content
+        for key in metadata_fields.intersection(changes):
+            setattr(document, key, changes[key])
         document.title = title
         document.content = content
         document.backup_status = "not_backed_up"
@@ -419,6 +456,8 @@ class DocumentService:
     @classmethod
     def delete(cls, db: Session, document_id: uuid.UUID, user):
         document = cls._get_account_document(db, document_id, user)
+        if document.is_primary_case_document:
+            raise HTTPException(409, "Primary case documents cannot be moved to Trash.")
         document.is_deleted = True
         document.deleted_at = datetime.now(timezone.utc)
         document.deleted_by = uuid.UUID(user.id)
@@ -455,7 +494,7 @@ class DocumentService:
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Document is not in Trash.")
         deleted_at = document.deleted_at.replace(tzinfo=timezone.utc) if document.deleted_at and document.deleted_at.tzinfo is None else document.deleted_at
-        if deleted_at and deleted_at + __import__("datetime").timedelta(days=30) <= datetime.now(timezone.utc):
+        if not document.is_primary_case_document and deleted_at and deleted_at + __import__("datetime").timedelta(days=30) <= datetime.now(timezone.utc):
             raise HTTPException(status_code=410, detail="The 30-day restore period has expired.")
         document.is_deleted = False
         document.deleted_at = None
@@ -469,6 +508,8 @@ class DocumentService:
         document = cls._get_account_document(db, document_id, user, include_deleted=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Move the document to Trash before permanently deleting it.")
+        if document.is_primary_case_document:
+            raise HTTPException(409, "Primary case documents cannot be permanently deleted.")
         failures = cls._delete_document_drive_backups(db, document)
         if failures:
             raise HTTPException(status_code=502, detail=f"{len(failures)} Google Drive backup(s) could not be deleted. Retry permanent deletion after reconnecting Google Drive.")
@@ -584,7 +625,8 @@ class DocumentService:
         cutoff = now - __import__("datetime").timedelta(days=30)
         deleted_documents = deleted_audio = deleted_versions = 0
         documents = db.query(Document).filter(
-            Document.is_deleted.is_(True), Document.deleted_at <= cutoff
+            Document.is_deleted.is_(True), Document.deleted_at <= cutoff,
+            Document.is_primary_case_document.is_(False)
         ).all()
         for document in documents:
             failures = cls._delete_document_drive_backups(db, document)

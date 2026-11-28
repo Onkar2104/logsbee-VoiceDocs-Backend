@@ -74,6 +74,14 @@ class CaseService:
                            changes.get("next_hearing_date", case.next_hearing_date))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        template_fields = {"case_title", "case_number", "court_name", "filing_date", "next_hearing_date", "legal_category", "case_type"}
+        if case.primary_template_version_id is not None:
+            if any(key in changes and changes[key] != getattr(case, key) for key in {"legal_category", "case_type"}):
+                raise HTTPException(409, "Template case classification cannot be changed.")
+            if any(key in changes and changes[key] != getattr(case, key) for key in template_fields):
+                case.template_completion_status = "draft"
+                case.finalized_at = None
+                case.finalized_by = None
         for key, value in changes.items():
             setattr(case, key, value)
         _, user_id, _ = ClientService.require_permission(user, "cases.update")

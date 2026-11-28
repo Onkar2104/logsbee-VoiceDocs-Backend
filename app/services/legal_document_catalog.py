@@ -426,7 +426,10 @@ def get_legal_context(jurisdiction: str, category_id: str, document_type_id: str
         raise ValueError("Select a valid legal category.")
     document_type = next((item for item in category["document_types"] if item["id"] == document_type_id), None)
     if document_type is None:
-        raise ValueError("Select a document type available for the chosen legal category.")
+        from app.services.legal_supporting_template_drafts import SUPPORTING_TYPES
+        if document_type_id not in SUPPORTING_TYPES:
+            raise ValueError("Select a document type available for the chosen legal category.")
+        document_type = {"id": document_type_id, "label": SUPPORTING_TYPES[document_type_id][0]}
     return {
         "jurisdiction": INDIA_JURISDICTION,
         "jurisdiction_label": "India",

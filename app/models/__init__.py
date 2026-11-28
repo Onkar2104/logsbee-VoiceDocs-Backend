@@ -31,3 +31,22 @@ from app.models.payment_reminder_settings import PaymentReminderSettings
 from app.models.reminder_consent import ReminderConsent
 
 from app.models.reminder_delivery import ReminderDelivery
+
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion, CaseTemplateDetail
+
+__all__ += ["LegalTemplate", "LegalTemplateVersion", "CaseTemplateDetail"]
+
+
+# Existing SQL-managed table from migration 0017. Register metadata only;
+# assignment enforcement remains in the PostgreSQL triggers.
+from sqlalchemy import Boolean, Column, Table, false
+from sqlalchemy.dialects.postgresql import UUID
+from app.db.base import Base
+
+employee_assignment_guards = Table(
+    "employee_assignment_guards",
+    Base.metadata,
+    Column("account_id", UUID(as_uuid=True), primary_key=True),
+    Column("user_id", UUID(as_uuid=True), primary_key=True),
+    Column("blocked", Boolean, nullable=False, server_default=false()),
+)

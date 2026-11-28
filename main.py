@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.employee_workload import router as employee_workload_router
 from app.api.routes.payments import router as payments_router
+from app.api.routes.legal_templates import router as legal_templates_router
 from app.api.routes.cases import router as cases_router
 from app.api.routes.client_files import router as client_files_router
 from app.api.routes.clients import router as clients_router
@@ -76,6 +77,7 @@ app.add_middleware(
 
 app.include_router(employee_workload_router, prefix=settings.api_v1_prefix)
 app.include_router(payments_router, prefix=settings.api_v1_prefix)
+app.include_router(legal_templates_router, prefix=settings.api_v1_prefix)
 app.include_router(cases_router, prefix=settings.api_v1_prefix)
 app.include_router(client_files_router, prefix=settings.api_v1_prefix)
 app.include_router(clients_router, prefix=settings.api_v1_prefix)

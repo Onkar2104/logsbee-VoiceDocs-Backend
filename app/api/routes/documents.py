@@ -49,7 +49,10 @@ def _require_format_edit_access(db: Session, document, user):
 def _lock_document_for_version_write(db: Session, document):
     """Serialize version-number allocation and active-version updates per document."""
     model = type(document)
-    return db.query(model).filter(model.id == document.id).with_for_update().one()
+    locked = db.query(model).filter(model.id == document.id, model.account_id == document.account_id, model.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+    if locked is None:
+        raise HTTPException(404, "Document not found.")
+    return locked
 
 
 @router.post("/{document_id}/export/docx")
@@ -127,7 +130,13 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_mode = "draft"
 
     metadata_keys = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
-    if metadata_keys.intersection(payload):
+    template_improvement = document.source_type == "template"
+    if template_improvement:
+        if drafting_mode or document_mode != "format" or payload.get("legal_draft_details"):
+            raise HTTPException(422, "Template documents support formatting-only improvement.")
+        if any(key in payload and payload[key] != getattr(document, key) for key in metadata_keys):
+            raise HTTPException(409, "Template legal classification is fixed.")
+    if metadata_keys.intersection(payload) and not template_improvement:
         candidate = {
             "formatting_mode": payload.get("formatting_mode", document.formatting_mode),
             "jurisdiction": payload.get("jurisdiction", document.jurisdiction),
@@ -149,6 +158,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         db.refresh(document)
 
     source = DocumentService._with_content(db, document).content
+    source_identity = (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id)
+    original_source = source
     images = {}
     if re.search(r"</?(?:p|div|h[1-6]|ul|ol|li|br|strong|b|em|i|u|s|blockquote|a|img)\b", source, re.IGNORECASE):
         source, images = DocumentFormattingService.prepare_source_with_image_placeholders(source)
@@ -181,10 +192,19 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_mode=document_mode,
         document_title=document.title,
         additional_legal_details=clean_legal_draft_details,
+        template_improvement=template_improvement,
     )
     if images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
+    _require_format_edit_access(db, document, user)
+    if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
+        raise HTTPException(409, "Document changed during AI processing. Please try again.")
+    if template_improvement:
+        _, before = sanitize_editor_html(original_source)
+        _, after = sanitize_editor_html(html)
+        if re.sub(r"\s+", " ", before).strip() != re.sub(r"\s+", " ", after).strip():
+            raise HTTPException(422, "Improvement changed source wording. Original document retained.")
     latest = db.query(DocumentFormatVersion).filter(
         DocumentFormatVersion.document_id == document.id
     ).order_by(DocumentFormatVersion.version_number.desc()).first()
@@ -197,6 +217,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
             "formatting_mode": "legal",
             "drafting_mode": drafting_mode,
             "document_mode": document_mode,
+            "source": "template_improvement" if template_improvement else "ai_format",
             **legal_context,
         } if legal_context else {
             "formatting_mode": "general",
@@ -264,6 +285,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
         ),
         created_by=uuid.UUID(user.id),
     )
+    version.legal_metadata = {**(version.legal_metadata or {}), "source": "manual_save"}
     db.add(version)
     db.flush()
     document.active_format_version_id = version.id
@@ -289,9 +311,12 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
 def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payload: dict, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     document = DocumentService._get_visible_document(db, document_id, user)
     _require_format_edit_access(db, document, user)
+    document = _lock_document_for_version_write(db, document)
     version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id, DocumentFormatVersion.is_deleted.is_(False)).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if (version.legal_metadata or {}).get("source") == "pre_template_refresh":
+        raise HTTPException(409, "Preserved content is read-only. Save a new version instead.")
     try:
         html, plain_text = sanitize_editor_html(payload.get("content_html"))
     except (AttributeError, TypeError):
@@ -302,6 +327,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
         {"formatting_mode": "legal", **get_legal_context(document.jurisdiction, document.legal_category, document.document_type)}
         if document.formatting_mode == "legal" else {"formatting_mode": "general"}
     )
+    version.legal_metadata = {**(version.legal_metadata or {}), "source": "manual_save"}
     version.updated_at = datetime.now(timezone.utc)
     version.backup_status = "not_backed_up"
     document.active_format_version_id = version.id
@@ -368,6 +394,7 @@ def list_document_versions(document_id: uuid.UUID, db: Session = Depends(get_db)
         "items": [{
             "id": item.id,
             "version_number": item.version_number,
+            "version_source": (item.legal_metadata or {}).get("source", "legacy"),
             "backup_status": item.backup_status,
             "created_at": item.created_at,
             "updated_at": item.updated_at,
@@ -417,7 +444,7 @@ def set_active_document_version(document_id: uuid.UUID, version_id: uuid.UUID, d
 
 @router.post("/", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 def create_document(data: DocumentCreate, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
-    return DocumentService.create(db, data, user)
+    return _document_response(db, DocumentService.create(db, data, user), user)
 
 
 @router.get("/")
@@ -428,12 +455,13 @@ def list_documents(
     search: str | None = Query(default=None, max_length=200),
     legal_category: str | None = Query(default=None, max_length=80),
     document_type: str | None = Query(default=None, max_length=100),
+    case_id: uuid.UUID | None = Query(default=None),
     db: Session = Depends(get_db),
     user: LogsbeeUserContext = Depends(get_current_user),
     token: str = Depends(get_access_token),
 ):
     return DocumentService.list_for_user(
-        db, user, token, scope, page, page_size, search, legal_category, document_type
+        db, user, token, scope, page, page_size, search, legal_category, document_type, case_id
     )
 
 
@@ -521,7 +549,33 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
         share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
         can_edit = bool(share and share.edit_request_status == "approved")
     response = DocumentResponse.model_validate(document)
-    return response.model_copy(update={"can_edit": can_edit})
+    from app.services.case_service import CaseService
+    from app.services.client_service import ClientService
+
+    association = DocumentAssociationService.get(db, user, document.id)
+    can_manage = DocumentAssociationService.can_manage(document, user)
+    metadata = {
+        "can_edit": can_edit,
+        "can_delete": can_manage and not document.is_primary_case_document,
+        "can_manage_association": association["can_manage"],
+        "association_hidden": association["association_hidden"],
+        "client_id": association["client_id"],
+        "case_id": association["case_id"],
+    }
+    if association["case_id"] is not None:
+        case, client = CaseService.get_visible(db, user, association["case_id"])
+        metadata["case_title"] = case.case_title
+        if document.is_primary_case_document:
+            metadata["template_completion_status"] = case.template_completion_status
+            if can_manage and not case.is_archived and not client.is_archived:
+                try:
+                    CaseService.get_visible(db, user, case.id, "cases.update")
+                    ClientService.get_visible(db, user, client.id, "clients.view")
+                    metadata["can_complete_case"] = case.primary_template_version_id is not None and case.primary_template_version_id == document.template_version_id
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+    return response.model_copy(update=metadata)
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)

@@ -1,0 +1,80 @@
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import insert
+
+from app.models.legal_template import LegalTemplate
+from app.schemas.legal_template_fields import TemplateFieldSchema
+from app.services.legal_template_seed import collect_drafts
+from app.services.legal_template_languages import validate_translation, select_approved_version
+from app.services.legal_template_review import (
+    submit_for_review, record_review, publish_template, require_editable_version,
+)
+
+
+def test_catalogue_coverage():
+    drafts = collect_drafts()
+    primary = [d for d in drafts if d["template_kind"] == "primary"]
+    assert len(primary) == 51
+    assert len({d["legal_category"] for d in primary}) == 16
+    assert len(drafts) == 298
+    assert len({d["template_key"] for d in drafts}) == len(drafts)
+    assert all(d["status"] == d["review_status"] == "draft" for d in drafts)
+
+
+def test_invalid_fields():
+    with pytest.raises(ValueError):
+        TemplateFieldSchema(fields=[{"key": "client.aadhaar", "label": "ID", "field_type": "text"}])
+
+
+def test_translation_preserves_placeholders():
+    d = collect_drafts()[0]
+    with pytest.raises(ValueError):
+        validate_translation(d["content_html"], d["content_html"].replace("client.full_name", "client.email"),
+                             d["field_schema"], d["field_schema"])
+
+
+def test_translation_rejects_script():
+    d = collect_drafts()[0]
+    with pytest.raises(ValueError):
+        validate_translation(d["content_html"], d["content_html"] + "<script>alert(1)</script>",
+                             d["field_schema"], d["field_schema"])
+
+
+def test_review_lifecycle():
+    d = collect_drafts()[0]
+    template = SimpleNamespace(id=uuid.uuid4(), status="draft")
+    version = SimpleNamespace(template_id=template.id, review_status="draft",
+                              content_html=d["content_html"], field_schema=d["field_schema"],
+                              reviewed_by=None, reviewed_at=None, review_notes=None, published_at=None,
+                              language_code="en", version_number=1)
+    with pytest.raises(ValueError):
+        publish_template(template, version)
+    submit_for_review(template, version)
+    assert template.status == "in_review"
+    assert select_approved_version([version], "en") is None
+    record_review(template, version, uuid.uuid4(), approved=False, notes="Correct facts")
+    assert version.review_status == "draft"
+    submit_for_review(template, version)
+    record_review(template, version, uuid.uuid4(), approved=True)
+    assert version.published_at is None
+    publish_template(template, version)
+    assert version.published_at is not None
+    assert template.status == "published"
+    assert select_approved_version([version], "EN") is version
+    assert select_approved_version([version], "mr") is None
+    with pytest.raises(ValueError):
+        require_editable_version(version)
+
+
+def test_partial_index_predicate_is_literal():
+    statement = insert(LegalTemplate).values(template_key="test").on_conflict_do_nothing(
+        index_elements=[LegalTemplate.template_key],
+        index_where=text("template_scope = 'system'"),
+    )
+    assert "ON CONFLICT (template_key) WHERE template_scope = 'system'" in str(
+        statement.compile(dialect=postgresql.dialect())
+    )

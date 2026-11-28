@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,6 +17,7 @@ class Client(Base):
     __table_args__ = (
         UniqueConstraint("account_id", "id", name="uq_clients_account_id"),
         UniqueConstraint("account_id", "phone_number", name="uq_clients_account_phone"),
+        CheckConstraint("(aadhaar_encrypted IS NULL AND aadhaar_last_four IS NULL) OR (aadhaar_encrypted IS NOT NULL AND aadhaar_last_four IS NOT NULL AND aadhaar_last_four ~ '^[0-9]{4}$')", name="ck_clients_aadhaar_pair"),
         Index("ix_clients_account_archive_created", "account_id", "is_archived", "created_at"),
     )
 
@@ -26,6 +27,11 @@ class Client(Base):
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone_number: Mapped[str] = mapped_column(String(20), nullable=False)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    occupation: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    aadhaar_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    aadhaar_last_four: Mapped[str | None] = mapped_column(String(4), nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
@@ -57,12 +63,19 @@ class ClientCase(Base):
         ForeignKeyConstraint(["account_id", "client_id"], ["clients.account_id", "clients.id"], name="fk_cases_client_account", ondelete="RESTRICT"),
         UniqueConstraint("account_id", "client_id", "id", name="uq_cases_account_client_id"),
         CheckConstraint("status IN ('pending', 'active', 'on_hold', 'closed')", name="ck_cases_status"),
+        CheckConstraint("template_completion_status IN ('not_applicable', 'draft', 'finalized')", name="ck_cases_template_completion"),
+        CheckConstraint("template_completion_status != 'finalized' OR (finalized_at IS NOT NULL AND finalized_by IS NOT NULL)", name="ck_cases_template_finalized"),
         Index("ix_cases_account_client_archive", "account_id", "client_id", "is_archived"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     account_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    primary_template_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("legal_template_versions.id", ondelete="RESTRICT"), nullable=True)
+    template_completion_status: Mapped[str] = mapped_column(String(20), nullable=False, default="not_applicable", server_default="not_applicable")
+    document_language: Mapped[str | None] = mapped_column(String(35), nullable=True)
+    finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finalized_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     case_title: Mapped[str] = mapped_column(String(255), nullable=False)
     case_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
     legal_category: Mapped[str | None] = mapped_column(String(100), nullable=True)

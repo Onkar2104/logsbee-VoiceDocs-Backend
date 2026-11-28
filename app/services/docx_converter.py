@@ -9,6 +9,7 @@ from PIL import Image
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt
+from docx.oxml.ns import qn
 
 
 class _HtmlToDocx(HTMLParser):
@@ -58,6 +59,12 @@ class _HtmlToDocx(HTMLParser):
                     for run in paragraph.runs:
                         run.font.name = "Times New Roman"
                         run.font.size = Pt(12)
+        for run in paragraph.runs if text.strip() else []:
+            if any("\u0900" <= char <= "\u097f" for char in run.text):
+                run.font.name = "Nirmala UI"
+                fonts = run._element.get_or_add_rPr().rFonts
+                fonts.set(qn("w:cs"), "Nirmala UI")
+                fonts.set(qn("w:eastAsia"), "Nirmala UI")
         self.parts = []
 
     def handle_starttag(self, tag, attrs):
@@ -129,6 +136,7 @@ def html_to_docx(content: str, legal_mode: bool = False) -> bytes:
 def docx_to_html(data: bytes) -> str:
     document = Document(BytesIO(data))
     chunks = []
+    open_list = None
     for paragraph in document.paragraphs:
         style = paragraph.style.name if paragraph.style else ""
         if style.startswith("Heading "):
@@ -143,6 +151,13 @@ def docx_to_html(data: bytes) -> str:
             tag = "li"
         else:
             tag = "p"
+        list_type = "ul" if style == "List Bullet" else "ol" if style == "List Number" else None
+        if open_list != list_type:
+            if open_list:
+                chunks.append(f"</{open_list}>")
+            if list_type:
+                chunks.append(f"<{list_type}>")
+            open_list = list_type
         runs = []
         for run in paragraph.runs:
             value = escape(run.text).replace("\\n", "<br>")
@@ -154,4 +169,6 @@ def docx_to_html(data: bytes) -> str:
                 value = f"<u>{value}</u>"
             runs.append(value)
         chunks.append(f"<{tag}>{''.join(runs)}</{tag}>")
+    if open_list:
+        chunks.append(f"</{open_list}>")
     return "".join(chunks)

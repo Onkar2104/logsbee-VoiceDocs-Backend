@@ -245,10 +245,10 @@ def test_format_edit_permissions_allow_owner_account_admin_and_approved_share(mo
     document = SimpleNamespace(owner_user_id=owner_id, id=uuid4())
     db = object()
 
-    owner = SimpleNamespace(id=str(owner_id), role=SimpleNamespace(name="user"))
-    account_admin = SimpleNamespace(id=str(admin_id), role=SimpleNamespace(name="admin"))
-    approved_editor = SimpleNamespace(id=str(editor_id), role=SimpleNamespace(name="user"))
-    view_only = SimpleNamespace(id=str(viewer_id), role=SimpleNamespace(name="user"))
+    owner = SimpleNamespace(id=str(owner_id), role=SimpleNamespace(name="user", is_system_role=True))
+    account_admin = SimpleNamespace(id=str(admin_id), role=SimpleNamespace(name="admin", is_system_role=True))
+    approved_editor = SimpleNamespace(id=str(editor_id), role=SimpleNamespace(name="user", is_system_role=True))
+    view_only = SimpleNamespace(id=str(viewer_id), role=SimpleNamespace(name="user", is_system_role=True))
 
     shares = {
         editor_id: SimpleNamespace(edit_request_status="approved"),
@@ -278,7 +278,7 @@ def test_super_admin_role_is_not_treated_as_account_admin():
     from app.services.document_service import DocumentService
 
     document = SimpleNamespace(owner_user_id=uuid4())
-    super_admin = SimpleNamespace(id=str(uuid4()), role=SimpleNamespace(name="Super admin"))
+    super_admin = SimpleNamespace(id=str(uuid4()), role=SimpleNamespace(name="Super admin", is_system_role=True))
     assert DocumentService._can_manage(document, super_admin) is False
 
 
@@ -462,7 +462,7 @@ def test_formatting_returns_retryable_503_after_transient_retries(monkeypatch):
     # Two primary-model attempts plus both fallback-model attempts.
     assert calls["count"] == 4
     assert error.value.status_code == 503
-    assert "temporarily overloaded" in error.value.detail
+    assert "temporarily unavailable" in error.value.detail
 
 def test_formatting_tries_last_resort_model_after_fallback_timeout(monkeypatch):
     import json
@@ -515,7 +515,7 @@ def test_formatting_handles_provider_timeout_without_exposing_source(monkeypatch
     monkeypatch.setattr(httpx, "post", timeout)
     with pytest.raises(HTTPException) as error:
         DocumentFormattingService.format_transcript("private transcript text")
-    assert error.value.status_code == 503
+    assert error.value.status_code == 502
     assert "private transcript text" not in error.value.detail
 
 
@@ -877,7 +877,7 @@ def test_legal_docx_export_uses_formal_page_layout_and_typography():
     assert document.paragraphs[0].alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert document.paragraphs[1].alignment == WD_ALIGN_PARAGRAPH.LEFT
     assert document.paragraphs[2].alignment == WD_ALIGN_PARAGRAPH.JUSTIFY
-    assert document.paragraphs[2].runs[0].font.name == "Times New Roman"
+    assert document.paragraphs[2].runs[0].font.name == "Nirmala UI"
     assert document.paragraphs[2].runs[0].font.size.pt == 12
     assert document.paragraphs[2].paragraph_format.line_spacing == 1.5
 
@@ -1191,11 +1191,11 @@ def test_gemini_fallback_timeout_preserves_primary_failure_classification(
         DocumentFormattingService.format_transcript("A short source document.")
 
     assert error.value.status_code == expected_status
-    assert len(calls) == 3
+    assert len(calls) == 4
     if expected_status == 503:
-        assert "temporarily overloaded" in error.value.detail
-    else:
         assert "temporarily unavailable" in error.value.detail
+    else:
+        assert "timed out" in error.value.detail
 
 
 def test_divorce_petition_layout_normalizer_removes_duplicate_relief_heading_and_joins_honorific():

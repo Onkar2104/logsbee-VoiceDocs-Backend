@@ -36,7 +36,7 @@ class DocumentAssociationService:
     def get(cls, db, user, document_id):
         from app.services.document_service import DocumentService
         document = DocumentService._get_visible_document(db, document_id, user)
-        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user), "association_hidden": False}
+        result = {"client_id": None, "case_id": None, "can_manage": cls.can_manage(document, user) and document.source_type == "regular", "association_hidden": False}
         if document.client_id is not None:
             try:
                 ClientService.get_visible(db, user, document.client_id)
@@ -66,6 +66,10 @@ class DocumentAssociationService:
             raise HTTPException(404, "Document not found.")
         if not cls.can_manage(document, user):
             raise HTTPException(403, "Association management denied.")
+        if document.is_primary_case_document:
+            raise HTTPException(409, "Primary case document associations cannot be changed.")
+        if document.source_type != "regular":
+            raise HTTPException(409, "Generated case document associations cannot be changed.")
         document.client_id = data.client_id
         document.case_id = data.case_id
         document.updated_by = uuid.UUID(user.id)
@@ -99,11 +103,14 @@ class DocumentAssociationService:
                 ).exists(),
             ))
         total = query.count()
-        items = query.order_by(Document.updated_at.desc(), Document.id.desc()).offset(
+        ordering = [Document.updated_at.desc(), Document.id.desc()]
+        if case_id is not None:
+            ordering.insert(0, Document.is_primary_case_document.desc())
+        items = query.order_by(*ordering).offset(
             (page - 1) * page_size
         ).limit(page_size).all()
         pages = (total + page_size - 1) // page_size
         from app.schemas.document import LinkedDocumentResponse
-        return {"items": [LinkedDocumentResponse.model_validate(item) for item in items],
+        return {"items": [LinkedDocumentResponse.model_validate(item).model_copy(update={"can_delete": cls.can_manage(item, user) and not item.is_primary_case_document}) for item in items],
                 "pagination": {"page": page, "page_size": page_size, "total_records": total,
                 "total_pages": pages, "has_next": page < pages, "has_previous": page > 1}}
