@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 def stage(db, model, row_id, owner_id, fields):
     row = db.get(model, row_id)
-    if row is None or getattr(row, "is_deleted", False):
+    if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
         return False
     snapshot = {name: getattr(row, name) for name in fields}
     if row.canonical_content_sha256 and row.canonical_drive_file_id:
@@ -32,7 +32,7 @@ def stage(db, model, row_id, owner_id, fields):
     remote = DriveContentStorage.upload(db, owner_id, row_id, {"schema_version": 1, **snapshot})
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
-    if current is None or getattr(current, "is_deleted", False) or any(
+    if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or any(
             getattr(current, name) != value for name, value in snapshot.items()):
         db.rollback()
         return False
@@ -60,19 +60,20 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     jobs = []
     documents = db.execute(select(Document.id, Document.owner_user_id).where(
         Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
+        Document.content_expired_at.is_(None),
         or_(Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None)),
     ).order_by(Document.created_at, Document.id).limit(limit)).all()
     jobs.extend((Document, rid, owner, ("content",)) for rid, owner in documents)
     versions = db.execute(select(DocumentFormatVersion.id, Document.owner_user_id).join(
         Document, Document.id == DocumentFormatVersion.document_id).where(
         Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
-        DocumentFormatVersion.is_deleted.is_(False),
+        DocumentFormatVersion.is_deleted.is_(False), DocumentFormatVersion.content_expired_at.is_(None),
         or_(DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None)),
     ).order_by(DocumentFormatVersion.created_at, DocumentFormatVersion.id).limit(limit)).all()
     jobs.extend((DocumentFormatVersion, rid, owner, ("content_json", "content_html")) for rid, owner in versions)
     templates = db.execute(select(LegalTemplateVersion.id, LegalTemplate.created_by,
         LegalTemplateVersion.storage_owner_user_id).join(LegalTemplate).where(
-        LegalTemplate.template_scope == "custom",
+        LegalTemplate.template_scope == "custom", LegalTemplateVersion.content_expired_at.is_(None),
         or_(LegalTemplateVersion.storage_owner_user_id.in_(eligible),
             LegalTemplateVersion.storage_owner_user_id.is_(None) & LegalTemplate.created_by.in_(eligible)),
         or_(LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None)),
@@ -81,7 +82,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
                 for rid, creator, storage_owner in templates)
     audio = db.execute(select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
-        AudioRecording.file_data.is_not(None), AudioRecording.backup_status != "backed_up",
+        AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None), AudioRecording.backup_status != "backed_up",
     ).order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
     counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio)}
     for model, rid, owner, fields in jobs:
