@@ -9,6 +9,7 @@ from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.client_service import ClientService
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
 from app.services.legal_template_review import submit_for_review, record_review, publish_template
 
 
@@ -53,6 +54,7 @@ class LegalTemplatePublication:
             raise HTTPException(410, "Template content has expired.")
         if version.activated_at is not None or version.original_content_html is not None:
             raise HTTPException(409, "Workspace versions use automatic activation, not legal review.")
+        TemplateContentStorage.hydrate(db, template, version)
         return template, version, actor_id
 
     @classmethod
