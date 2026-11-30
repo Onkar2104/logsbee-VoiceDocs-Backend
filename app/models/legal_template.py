@@ -43,6 +43,7 @@ class LegalTemplate(Base):
 class LegalTemplateVersion(Base):
     __tablename__ = "legal_template_versions"
     __table_args__ = (
+        Index("ix_legal_template_versions_fallback_age", "fallback_created_at"),
         UniqueConstraint("template_id", "language_code", "version_number", name="uq_template_language_version"),
         Index("ix_template_published_language_version", "template_id", "language_code", "version_number", postgresql_where=text("published_at IS NOT NULL")),
         CheckConstraint("published_at IS NULL OR (review_status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL)", name="ck_template_version_publication"),
