@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     voicedocs_reminder_service_token: str = ""
     cron_enabled: bool = False
     cron_secret: str = ""
+    cron_backup_enabled: bool = False
+    cron_content_expiration_enabled: bool = False
+    cron_expiration_notifications_enabled: bool = False
+    content_retention_days: int = 15
     cron_trash_cleanup_enabled: bool = False
     cron_payment_reminders_enabled: bool = False
     payment_email_enabled: bool = False
