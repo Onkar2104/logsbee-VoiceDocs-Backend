@@ -15,6 +15,7 @@ from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_placeholders import validate_placeholders
 from app.services.template_content_storage import TemplateContentStorage
+from app.services.content_backup_worker import backup_custom_template_after_commit
 from sqlalchemy import select
 
 
@@ -167,6 +168,7 @@ class CaseTemplateAnalysis:
                     version.analyzed_at = utc_now()
                     version.analysis_status = "completed"
                 db.commit()
+            backup_custom_template_after_commit(db, version_id)
             return response
         except (ValueError, KeyError, TypeError) as exc:
             db.rollback()
