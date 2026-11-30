@@ -297,7 +297,7 @@ class GoogleDriveService:
             )
             db.add(item)
         item.drive_file_id = remote["id"]
-        if not preserve_fallback:
+        if not preserve_fallback and (recording_id is None or settings.verified_content_cleanup_enabled):
             item.file_data = None
             item.fallback_created_at = None
         elif recording_id is None:
@@ -479,7 +479,7 @@ class GoogleDriveService:
                         or current.drive_file_id != file_id or current.file_data != snapshot):
                     db.rollback()
                     raise HTTPException(409, "Recording changed during verification.")
-                if not preserve_fallback:
+                if not preserve_fallback and settings.verified_content_cleanup_enabled:
                     current.file_data = None
                     current.fallback_created_at = None
                 db.commit()
@@ -593,7 +593,7 @@ class GoogleDriveService:
             "id": item.id, "file_name": item.file_name, "file_size": item.file_size,
             "mime_type": item.mime_type, "document_id": item.document_id,
             "deleted_at": item.deleted_at,
-            "drive_cleanup_pending": bool(item.drive_file_id),
+            "drive_cleanup_pending": bool(item.drive_file_id or item.transcript_drive_file_id),
             "expires_at": item.deleted_at + timedelta(days=30) if item.deleted_at else None,
             "days_remaining": max(0, (30 - (datetime.now(timezone.utc) - (item.deleted_at.replace(tzinfo=timezone.utc) if item.deleted_at.tzinfo is None else item.deleted_at)).days)) if item.deleted_at else 30,
         } for item in items], "pagination": {
@@ -635,11 +635,7 @@ class GoogleDriveService:
         ))
         if not item:
             raise HTTPException(status_code=404, detail="Recording not found.")
-        connection = GoogleDriveService.connection(db, user_id)
-        if connection and item.drive_file_id:
-            token = GoogleDriveService._access_token(db, connection)
-            GoogleDriveService._drive_request(
-                "DELETE", f"{DRIVE_API}/files/{item.drive_file_id}", token
-            )
+        for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
+            GoogleDriveService.delete_drive_file(db, user_id, file_id)
         db.delete(item)
         db.commit()
