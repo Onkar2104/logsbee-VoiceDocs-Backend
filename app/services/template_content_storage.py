@@ -46,3 +46,18 @@ class TemplateContentStorage:
             field: getattr(version, field) for field in cls.FIELDS}}
         cls.validate(payload)
         return DriveContentStorage.upload(db, owner_id, version.id, payload)
+
+    @classmethod
+    def resolve(cls, db, template, version):
+        """Resolve only the storage provider permitted by the template scope."""
+        if template.template_scope == "system" and version.repository_content_path:
+            return cls.repository_content(
+                version.repository_content_path, version.canonical_content_sha256)
+        if template.template_scope == "custom" and version.canonical_drive_file_id:
+            if not version.storage_owner_user_id or not version.canonical_content_sha256:
+                raise HTTPException(502, "Custom template storage metadata is incomplete.")
+            return cls.drive_content(db, version.storage_owner_user_id,
+                                     version.canonical_drive_file_id,
+                                     version.canonical_content_sha256)
+        return cls.validate({"schema_version": 1, **{
+            field: getattr(version, field) for field in cls.FIELDS}})
