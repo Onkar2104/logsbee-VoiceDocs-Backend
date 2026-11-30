@@ -109,6 +109,8 @@ class DocumentService:
             db.add(document)
             db.commit()
             db.refresh(document)
+            if remote:
+                cls._backup_canonical_content(db, document)
             return cls._with_content(db, document)
         except Exception:
             db.rollback()
@@ -263,11 +265,36 @@ class DocumentService:
         )
         return {"shared_by_me_count": shared_by_me_count}
 
+    @staticmethod
+    def _backup_canonical_content(db: Session, document: Document) -> bool:
+        from app.services.drive_content_storage import DriveContentStorage
+        try:
+            remote = DriveContentStorage.upload(
+                db, document.owner_user_id, document.id,
+                {"schema_version": 1, "content": document.content},
+            )
+        except HTTPException:
+            return False
+        document.canonical_drive_file_id = remote["file_id"]
+        document.canonical_content_sha256 = remote["sha256"]
+        db.commit()
+        return True
+
     @classmethod
     def _with_content(cls, db: Session, document: Document) -> Document:
         # Database content is canonical. Fetch from Drive only for legacy records
         # created before database fallback storage was introduced.
-        if not document.content and document.drive_file_id:
+        if not document.content and document.canonical_drive_file_id and document.canonical_content_sha256:
+            from app.services.drive_content_storage import DriveContentStorage
+            from sqlalchemy.orm.attributes import set_committed_value
+            payload = DriveContentStorage.download(
+                db, document.owner_user_id, document.canonical_drive_file_id,
+                document.canonical_content_sha256,
+            )
+            if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+                raise HTTPException(502, "Invalid canonical document content.")
+            set_committed_value(document, "content", payload["content"])
+        elif not document.content and document.drive_file_id:
             try:
                 document.content = GoogleDriveService.download_document(
                     db, str(document.owner_user_id), document.drive_file_id
