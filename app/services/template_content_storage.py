@@ -21,8 +21,25 @@ class TemplateContentStorage:
             raise HTTPException(502, "Invalid template content payload.")
         return {field: payload.get(field) for field in cls.FIELDS}
 
+    @staticmethod
+    def encode(payload):
+        return json.dumps(payload, ensure_ascii=False, allow_nan=False,
+                          separators=(",", ":"), sort_keys=True).encode("utf-8")
+
     @classmethod
     def repository_content(cls, resource_path, expected_sha256):
+        if resource_path.startswith("catalog:"):
+            from app.services.legal_template_seed import collect_drafts
+            key = resource_path.removeprefix("catalog:")
+            draft = next((item for item in collect_drafts() if item["template_key"] == key), None)
+            if draft is None:
+                raise HTTPException(502, "System template catalog entry unavailable.")
+            payload = {"schema_version": 1, "content_html": draft["content_html"],
+                       "original_content_html": None, "formatted_content_html": None}
+            raw = cls.encode(payload)
+            if hashlib.sha256(raw).hexdigest() != expected_sha256:
+                raise HTTPException(502, "System template integrity check failed.")
+            return cls.validate(payload)
         root = cls.ROOT.resolve()
         path = (root / resource_path).resolve()
         if not path.is_relative_to(root) or path.suffix != ".json":
@@ -53,7 +70,7 @@ class TemplateContentStorage:
         if template.template_scope == "system" and version.repository_content_path:
             return cls.repository_content(
                 version.repository_content_path, version.canonical_content_sha256)
-        if template.template_scope == "custom" and version.canonical_drive_file_id:
+        if template.template_scope == "custom" and version.canonical_drive_file_id and version.canonical_content_sha256:
             if not version.storage_owner_user_id or not version.canonical_content_sha256:
                 raise HTTPException(502, "Custom template storage metadata is incomplete.")
             return cls.drive_content(db, version.storage_owner_user_id,
