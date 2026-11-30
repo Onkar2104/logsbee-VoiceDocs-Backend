@@ -222,6 +222,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
     _require_format_edit_access(db, document, user)
+    DocumentService._with_content(db, document)
     if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
         raise HTTPException(409, "Document changed during AI processing. Please try again.")
     if template_improvement:
@@ -350,6 +351,8 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     except (AttributeError, TypeError):
         raise HTTPException(status_code=422, detail="A valid formatted document is required.")
     version.canonical_content_sha256 = None
+    if version.fallback_created_at is None:
+        version.fallback_created_at = datetime.now(timezone.utc)
     version.content_json = {"blocks": [{"type": "paragraph", "text": plain_text}]}
     version.content_html = html
     version.legal_metadata = (
@@ -400,11 +403,19 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
         raise HTTPException(status_code=404, detail="Formatted version not found.")
     if version.content_expired_at is not None:
         raise HTTPException(410, "Formatted version content has expired.")
+    content_html = version.content_html
+    if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
+        from app.services.drive_content_storage import DriveContentStorage
+        payload = DriveContentStorage.download(db, document.owner_user_id,
+            version.canonical_drive_file_id, version.canonical_content_sha256)
+        if not isinstance(payload, dict) or not isinstance(payload.get("content_html"), str):
+            raise HTTPException(502, "Invalid canonical formatted content.")
+        content_html = payload["content_html"]
     try:
         if version.drive_file_id:
-            remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", version.content_html)
+            remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", content_html)
         else:
-            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
+            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, content_html)
     except HTTPException as exc:
         raise HTTPException(status_code=502, detail="Google Drive is unavailable. The formatted version remains safely stored in VoiceDocs.") from exc
     version.drive_file_id = remote.get("id")
@@ -449,7 +460,7 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
     if version.content_expired_at is not None:
         raise HTTPException(410, "Formatted version content has expired.")
     content_json, content_html = version.content_json, version.content_html
-    if not content_json and not content_html and version.canonical_drive_file_id and version.canonical_content_sha256:
+    if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
         from app.services.drive_content_storage import DriveContentStorage
         payload = DriveContentStorage.download(
             db, document.owner_user_id, version.canonical_drive_file_id,
