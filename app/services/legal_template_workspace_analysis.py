@@ -23,6 +23,8 @@ class WorkspaceAnalysis:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        if version.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if (template.status == "archived" or (version.activated_at is not None and not allow_activated)
                 or version.published_at is not None or version.review_status != "draft"
                 or version.original_content_html is None):
