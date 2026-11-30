@@ -2,6 +2,7 @@
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.services.template_content_storage import TemplateContentStorage
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.client_service import ClientService
@@ -60,7 +61,7 @@ class CaseTemplateSelectionService:
         if not allow_pending_analysis:
             Repository.require_analysis_ready(template, version)
         try:
-            validate_placeholders(version.content_html, version.field_schema)
+            validate_placeholders(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema)
         except ValueError as exc:
             raise HTTPException(409, "Selected template requires correction.") from exc
         return {"template": template, "version": version}
