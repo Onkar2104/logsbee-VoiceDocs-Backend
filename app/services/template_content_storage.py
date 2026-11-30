@@ -69,14 +69,21 @@ class TemplateContentStorage:
         """Resolve only the storage provider permitted by the template scope."""
         if version.content_expired_at is not None:
             raise HTTPException(410, "Template content has expired.")
-        if template.template_scope == "system" and version.repository_content_path:
+        if template.template_scope == "system" and version.repository_content_path and version.canonical_content_sha256:
             return cls.repository_content(
                 version.repository_content_path, version.canonical_content_sha256)
         if template.template_scope == "custom" and version.canonical_drive_file_id and version.canonical_content_sha256:
             if not version.storage_owner_user_id or not version.canonical_content_sha256:
                 raise HTTPException(502, "Custom template storage metadata is incomplete.")
-            return cls.drive_content(db, version.storage_owner_user_id,
-                                     version.canonical_drive_file_id,
-                                     version.canonical_content_sha256)
+            try:
+                return cls.drive_content(db, version.storage_owner_user_id,
+                                         version.canonical_drive_file_id,
+                                         version.canonical_content_sha256)
+            except HTTPException:
+                # During migration a verified fallback is still retained locally.
+                if version.content_html and version.fallback_created_at is not None:
+                    return cls.validate({"schema_version": 1, **{
+                        field: getattr(version, field) for field in cls.FIELDS}})
+                raise
         return cls.validate({"schema_version": 1, **{
             field: getattr(version, field) for field in cls.FIELDS}})
