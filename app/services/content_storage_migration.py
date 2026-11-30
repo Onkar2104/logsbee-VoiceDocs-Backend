@@ -5,7 +5,12 @@ Dry run performs database reads only; apply uploads and verifies remote content.
 """
 import argparse
 import json
+import sys
+from time import monotonic
 from uuid import UUID
+
+import httpx
+from fastapi import HTTPException
 
 from sqlalchemy import select, func
 from app.core.config import settings
@@ -43,13 +48,66 @@ def candidates():
     }
 
 
-def migrate(db, *, apply=False, owner_id=None, batch_size=25):
+def failure_reason(exc):
+    """Return safe diagnostic codes, never provider bodies, URLs or credentials."""
+    if not isinstance(exc, HTTPException):
+        return type(exc).__name__
+    status = exc.status_code
+    cause = exc.__cause__
+    if isinstance(cause, httpx.HTTPStatusError):
+        response = cause.response
+        reason = None
+        try:
+            error = response.json().get("error")
+            if isinstance(error, dict):
+                entries = error.get("errors") or []
+                reason = entries[0].get("reason") if entries and isinstance(entries[0], dict) else error.get("status")
+            elif isinstance(error, str):
+                reason = error
+        except (ValueError, AttributeError, TypeError):
+            pass
+        known = {
+            "invalid_grant", "invalid_client", "invalid_scope", "invalid_request",
+            "notFound", "fileNotFound", "forbidden", "insufficientFilePermissions",
+            "insufficientPermissions", "storageQuotaExceeded", "rateLimitExceeded",
+            "userRateLimitExceeded", "dailyLimitExceeded", "quotaExceeded",
+            "backendError", "authError", "invalidCredentials", "badRequest",
+            "NOT_FOUND", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "UNAUTHENTICATED",
+            "INVALID_ARGUMENT", "INTERNAL", "UNAVAILABLE",
+        }
+        return f"google_http_{response.status_code}" + (f":{reason}" if isinstance(reason, str) and reason in known else "")
+    if isinstance(cause, httpx.TimeoutException):
+        return "google_network_timeout"
+    if isinstance(cause, httpx.RequestError):
+        return "google_network_error"
+    detail = exc.detail if isinstance(exc.detail, str) else ""
+    if status == 401:
+        return "google_connection_expired_or_revoked"
+    if "credentials cannot be decrypted" in detail:
+        return "google_credentials_decryption_failed"
+    if "integrity check failed" in detail:
+        return "content_sha256_mismatch"
+    if "upload could not be verified" in detail:
+        return "upload_size_or_checksum_mismatch"
+    if "verification failed" in detail.lower():
+        return "remote_readback_mismatch"
+    if "Connect Google Drive" in detail or "Reconnect" in detail:
+        return "drive_connection_required"
+    return f"http_{status}"
+
+
+def migrate(db, *, apply=False, owner_id=None, batch_size=25, progress=None, category=None):
     if not 1 <= batch_size <= 100:
         raise ValueError("Batch size must be between 1 and 100.")
     if apply and (settings.cron_enabled or settings.verified_content_cleanup_enabled
                   or settings.content_expiration_apply_enabled):
         raise RuntimeError("Disable CRON, verified cleanup and expiration apply before migration.")
+    queries = candidates()
+    if category is not None and category not in queries:
+        raise ValueError("Unknown migration category.")
     connected = set(db.scalars(select(GoogleDriveConnection.user_id)).all())
+    owner_aliases = {}
+    started = monotonic()
     report = {"mode": "apply" if apply else "dry-run", "database_copies_preserved": True,
               "categories": {}, "limitations": [
                   "Conflicting legacy snapshots require manual review; neither copy is deleted.",
@@ -57,18 +115,28 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
                   "Deleted, expired and fully migrated resources are excluded.",
                   "Legacy DOCX backup status is not changed by canonical staging."
               ]}
-    if owner_id is None:
+    if owner_id is None and category is None:
+        if progress:
+            progress("Checking system templates...")
         report["system_templates"] = link_system_templates(db, apply=apply)
         if apply:
             db.commit()
         else:
             db.rollback()
-    for kind, query in candidates().items():
+    for kind, query in queries.items():
+        if category is not None and kind != category:
+            continue
         base = query.subquery()
         rid, owner = list(base.c)
         counts = {"eligible": 0, "disconnected": 0, "verified": 0, "failed": 0,
-                  "errors_by_type": {}}
+                  "errors_by_type": {}, "errors_by_reason": {}, "failures_by_owner": {}}
         report["categories"][kind] = counts
+        inventory_query = select(func.count()).select_from(base)
+        if owner_id is not None:
+            inventory_query = inventory_query.where(owner == owner_id)
+        total = db.scalar(inventory_query) if progress else None
+        if progress:
+            progress(f"{kind}: {total} candidates")
         last_id = None
         while True:
             page = select(rid, owner)
@@ -111,6 +179,18 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
                     counts["failed"] += 1
                     name = type(exc).__name__
                     counts["errors_by_type"][name] = counts["errors_by_type"].get(name, 0) + 1
+                    reason = failure_reason(exc)
+                    counts["errors_by_reason"][reason] = counts["errors_by_reason"].get(reason, 0) + 1
+                    alias = owner_aliases.setdefault(storage_owner, f"owner_{len(owner_aliases) + 1}")
+                    group = counts["failures_by_owner"].setdefault(alias, {})
+                    group[reason] = group.get(reason, 0) + 1
+                    if progress:
+                        progress(f"  {kind}: {alias} failed ({reason})")
+                finally:
+                    if progress:
+                        done = counts["eligible"] + counts["disconnected"]
+                        progress(f"  {kind}: {done}/{total} examined | {counts['verified']} verified | "
+                                 f"{counts['failed']} failed | {monotonic() - started:.0f}s elapsed")
     db.rollback()
     return report
 
@@ -122,12 +202,16 @@ def main():
     mode.add_argument("--apply", action="store_true")
     parser.add_argument("--owner-id", type=UUID)
     parser.add_argument("--batch-size", type=int, default=25)
+    parser.add_argument("--category", choices=tuple(candidates()))
+    parser.add_argument("--quiet", action="store_true", help="Suppress live progress (JSON report remains).")
     args = parser.parse_args()
     if args.apply and settings.environment.lower() in ("prod", "production"):
         parser.error("Apply is restricted to non-production environments during development.")
     from app.db.session import SessionLocal
     with SessionLocal() as db:
-        result = migrate(db, apply=args.apply, owner_id=args.owner_id, batch_size=args.batch_size)
+        result = migrate(db, apply=args.apply, owner_id=args.owner_id, batch_size=args.batch_size,
+                         category=args.category, progress=None if args.quiet else
+                         lambda message: print(message, file=sys.stderr, flush=True))
     print(json.dumps(result, indent=2))
     return 2 if any(x["failed"] for x in result["categories"].values()) else 0
 
