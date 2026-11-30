@@ -6,12 +6,13 @@ import argparse
 import hashlib
 from sqlalchemy import select
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
-from app.services.legal_template_seed import collect_drafts
+from app.resources.legal_templates.v1.legal_template_drafts import get_primary_drafts
+from app.resources.legal_templates.v1.legal_supporting_template_drafts import get_supporting_drafts
 from app.services.template_content_storage import TemplateContentStorage
 
 
 def link_system_templates(db, *, apply=False):
-    drafts = {item["template_key"]: item for item in collect_drafts()}
+    drafts = {item["template_key"]: item for item in get_primary_drafts() + get_supporting_drafts()}
     counts = {"matched": 0, "unmatched": 0, "linked": 0}
     rows = db.execute(select(LegalTemplate, LegalTemplateVersion).join(
         LegalTemplateVersion, LegalTemplateVersion.template_id == LegalTemplate.id
@@ -30,7 +31,7 @@ def link_system_templates(db, *, apply=False):
         digest = hashlib.sha256(TemplateContentStorage.encode(payload)).hexdigest()
         counts["matched"] += 1
         if apply:
-            version.repository_content_path = "catalog:" + template.template_key
+            version.repository_content_path = "catalog-v1:" + template.template_key
             version.canonical_content_sha256 = digest
             counts["linked"] += 1
     return counts
