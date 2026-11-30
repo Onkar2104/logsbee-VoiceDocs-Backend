@@ -1,7 +1,7 @@
 """Clear only template HTML whose external copy has been independently verified."""
 import logging
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from app.core.config import settings
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.services.template_content_storage import TemplateContentStorage
@@ -18,10 +18,8 @@ def eligible(template, version):
         return bool(version.repository_content_path)
     if template.template_scope != "custom":
         return False
-    # Pending analysis may still modify content. Keep its fallback until completed.
-    immutable = (version.published_at is not None or
-                 (version.activated_at is not None and version.analysis_status == "completed"))
-    return bool(immutable and version.storage_owner_user_id and version.canonical_drive_file_id)
+    # All custom versions now reopen a complete fallback before content mutation.
+    return bool(version.storage_owner_user_id and version.canonical_drive_file_id)
 
 
 def state(template, version):
@@ -94,10 +92,7 @@ def run_template_cleanup(db, *, dry_run=True, limit=25):
             query = query.where(version.repository_content_path.is_not(None))
         else:
             query = query.where(version.storage_owner_user_id.is_not(None),
-                                version.canonical_drive_file_id.is_not(None),
-                                or_(version.published_at.is_not(None),
-                                    and_(version.activated_at.is_not(None),
-                                         version.analysis_status == "completed")))
+                                version.canonical_drive_file_id.is_not(None))
         ids = db.scalars(query.order_by(version.fallback_created_at, version.id).limit(limit)).all()
         for version_id in ids:
             try:
