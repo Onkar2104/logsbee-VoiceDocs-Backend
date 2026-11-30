@@ -45,6 +45,10 @@ class DocumentResponse(BaseModel):
     updated_at: datetime
     updated_by: uuid.UUID | None = None
     backup_status: str = "not_backed_up"
+    storage_status: str | None = None
+    fallback_created_at: datetime | None = None
+    content_expired_at: datetime | None = None
+    retention_expires_at: datetime | None = None
     drive_web_view_link: str | None = None
     audio_backup_status: str = "backed_up"
     shared_by_user_id: uuid.UUID | None = None
