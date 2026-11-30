@@ -18,6 +18,7 @@ from app.services.google_drive_service import GoogleDriveService
 from app.services.audio_transcript_storage import backup_transcript
 from app.services.system_template_storage_migration import link_system_templates
 from app.services.template_content_storage import TemplateContentStorage
+from app.services.legacy_snapshot_recovery import recover_legacy_snapshot
 
 
 def candidates():
@@ -25,6 +26,10 @@ def candidates():
     return {
         "documents": select(d.id, d.owner_user_id).where(d.is_deleted.is_(False),
             d.content_expired_at.is_(None), d.fallback_created_at.is_not(None)),
+        "legacy_case_snapshots": select(d.id, d.owner_user_id).where(d.is_deleted.is_(False),
+            d.content_expired_at.is_(None), d.fallback_created_at.is_(None),
+            d.template_values_snapshot.is_not(None), d.content == "",
+            d.canonical_drive_file_id.is_not(None), d.canonical_content_sha256.is_not(None)),
         "formatted_versions": select(v.id, d.owner_user_id).join(d, d.id == v.document_id).where(
             d.is_deleted.is_(False), v.is_deleted.is_(False), v.content_expired_at.is_(None),
             v.fallback_created_at.is_not(None)),
@@ -47,9 +52,9 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
     connected = set(db.scalars(select(GoogleDriveConnection.user_id)).all())
     report = {"mode": "apply" if apply else "dry-run", "database_copies_preserved": True,
               "categories": {}, "limitations": [
-                  "Legacy already-cleared documents with retained snapshots require separate recovery.",
+                  "Conflicting legacy snapshots require manual review; neither copy is deleted.",
                   "Unmatched system template versions require separate repository export.",
-                  "Deleted, expired and already-cleared resources are excluded.",
+                  "Deleted, expired and fully migrated resources are excluded.",
                   "Legacy DOCX backup status is not changed by canonical staging."
               ]}
     if owner_id is None:
@@ -83,7 +88,9 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
                 if not apply:
                     continue
                 try:
-                    if kind == "audio":
+                    if kind == "legacy_case_snapshots":
+                        ok = recover_legacy_snapshot(db, resource_id, storage_owner)
+                    elif kind == "audio":
                         outcome = GoogleDriveService.backup_recording(db, str(storage_owner),
                             resource_id, preserve_fallback=True)
                         ok = outcome["backup_status"] == "backed_up"
