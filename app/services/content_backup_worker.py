@@ -82,7 +82,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
                 for rid, creator, storage_owner in templates)
     audio = db.execute(select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
-        AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None), AudioRecording.backup_status != "backed_up",
+        AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None),
     ).order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
     counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio)}
     for model, rid, owner, fields in jobs:
