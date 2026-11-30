@@ -1,6 +1,7 @@
 """Read-only supporting document preparation; reused by document creation."""
 from fastapi import HTTPException
 
+from app.services.template_content_storage import TemplateContentStorage
 from app.repositories.legal_template_repository import LegalTemplateRepository
 from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.services.case_service import CaseService
@@ -50,8 +51,8 @@ class CaseSupportingPreview:
                     raise ValueError("Complete missing client or case information in its record.")
                 values[key] = raw
             checked = validate_values(version.field_schema, values)
-            rendered = render_template(version.content_html, version.field_schema, values)
-            missing = detect_missing_fields(version.content_html, version.field_schema, checked["values"])
+            rendered = render_template(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema, values)
+            missing = detect_missing_fields(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema, checked["values"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {**rendered, **missing, "values": checked["values"], "field_schema": safe_schema}
