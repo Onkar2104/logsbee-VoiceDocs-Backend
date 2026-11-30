@@ -9,7 +9,7 @@ from app.db.session import engine, SessionLocal
 from app.services.document_service import DocumentService
 
 router = APIRouter(prefix="/internal/jobs", tags=["Internal jobs"])
-LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303}
+LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462304}
 
 
 @router.post("/{job}", include_in_schema=False)
@@ -21,6 +21,7 @@ def run_job(job: str, authorization: str = Header(default="")):
         raise HTTPException(401, "Invalid job credentials.")
     enabled = {
         "backup": settings.cron_backup_enabled,
+        "expire-content": settings.cron_content_expiration_enabled,
         "trash-cleanup": settings.cron_trash_cleanup_enabled,
         "payment-reminders": settings.cron_payment_reminders_enabled and settings.payment_reminder_worker_enabled,
     }
@@ -37,6 +38,10 @@ def run_job(job: str, authorization: str = Header(default="")):
             if job == "trash-cleanup":
                 with SessionLocal() as db:
                     result = DocumentService.purge_expired_trash(db)
+            elif job == "expire-content":
+                from app.services.content_retention_worker import expire_unbacked_content
+                with SessionLocal() as db:
+                    result = expire_unbacked_content(db, dry_run=not settings.content_expiration_apply_enabled)
             elif job == "backup":
                 from app.services.content_backup_worker import run_backup
                 with SessionLocal() as db:
