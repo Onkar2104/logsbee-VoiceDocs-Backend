@@ -20,8 +20,21 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     row = db.get(model, row_id)
     if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
         return False
-    if row.fallback_created_at is None and row.canonical_content_sha256 and row.canonical_drive_file_id:
-        return True
+    if model is Document and row.owner_user_id != owner_id:
+        return False
+    parent_id = None
+    if model is DocumentFormatVersion:
+        parent_id = row.document_id
+        parent = db.get(Document, parent_id)
+        if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
+            return False
+    if model is LegalTemplateVersion:
+        parent = db.get(LegalTemplate, row.template_id)
+        if (parent is None or parent.template_scope != "custom"
+                or (row.storage_owner_user_id or parent.created_by) != owner_id):
+            return False
+    if row.fallback_created_at is None:
+        return bool(row.canonical_content_sha256 and row.canonical_drive_file_id)
     snapshot = {name: getattr(row, name) for name in fields}
     if row.canonical_content_sha256 and row.canonical_drive_file_id:
         # A matching digest alone is not enough if a different writer edited the row.
@@ -40,10 +53,19 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     if verify_readback and DriveContentStorage.download(db, owner_id, remote["file_id"], remote["sha256"]) != {"schema_version": 1, **snapshot}:
         db.rollback()
         return False
+    if model is DocumentFormatVersion:
+        parent = db.scalar(select(Document).where(Document.id == parent_id)
+                           .with_for_update().execution_options(populate_existing=True))
+        if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
+            db.rollback()
+            return False
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
     if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or any(
             getattr(current, name) != value for name, value in snapshot.items()):
+        db.rollback()
+        return False
+    if model is DocumentFormatVersion and current.document_id != parent_id:
         db.rollback()
         return False
     if model is Document and current.owner_user_id != owner_id:
@@ -119,10 +141,14 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     ).order_by(LegalTemplateVersion.created_at, LegalTemplateVersion.id).limit(limit)).all()
     jobs.extend((LegalTemplateVersion, rid, storage_owner or creator, TemplateContentStorage.FIELDS)
                 for rid, creator, storage_owner in templates)
-    audio = db.execute(select(AudioRecording.id, AudioRecording.user_id).where(
+    audio_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None),
-    ).order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
+    )
+    if not settings.verified_content_cleanup_enabled:
+        audio_query = audio_query.where(or_(AudioRecording.drive_file_id.is_(None),
+                                            AudioRecording.backup_status != "backed_up"))
+    audio = db.execute(audio_query.order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
     transcript_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.transcript_expired_at.is_(None), AudioRecording.transcript.is_not(None))
