@@ -1,0 +1,102 @@
+"""Bounded, non-destructive canonical backup for connected storage owners."""
+import logging
+from datetime import datetime, timezone
+
+from sqlalchemy import select, or_
+from app.models.document import Document
+from app.models.document_format_version import DocumentFormatVersion
+from app.models.google_drive import AudioRecording, GoogleDriveConnection
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
+from app.models.user_settings import UserSettings
+from app.services.drive_content_storage import DriveContentStorage
+from app.services.google_drive_service import GoogleDriveService
+from app.services.template_content_storage import TemplateContentStorage
+
+log = logging.getLogger(__name__)
+
+
+def stage(db, model, row_id, owner_id, fields):
+    row = db.get(model, row_id)
+    if row is None or getattr(row, "is_deleted", False):
+        return False
+    snapshot = {name: getattr(row, name) for name in fields}
+    if row.canonical_content_sha256 and row.canonical_drive_file_id:
+        # A matching digest alone is not enough if a different writer edited the row.
+        from hashlib import sha256
+        import json
+        encoded = json.dumps({"schema_version": 1, **snapshot}, ensure_ascii=False,
+                             allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if sha256(encoded).hexdigest() == row.canonical_content_sha256:
+            return True
+    db.commit()
+    remote = DriveContentStorage.upload(db, owner_id, row_id, {"schema_version": 1, **snapshot})
+    current = db.scalar(select(model).where(model.id == row_id)
+                        .with_for_update().execution_options(populate_existing=True))
+    if current is None or getattr(current, "is_deleted", False) or any(
+            getattr(current, name) != value for name, value in snapshot.items()):
+        db.rollback()
+        return False
+    if model is LegalTemplateVersion:
+        if current.storage_owner_user_id not in (None, owner_id):
+            db.rollback()
+            return False
+        current.storage_owner_user_id = owner_id
+    current.canonical_drive_file_id = remote["file_id"]
+    current.canonical_content_sha256 = remote["sha256"]
+    db.commit()
+    return True
+
+
+def run_backup(db, *, owner_id=None, automatic=True, limit=25):
+    """Process at most limit pending resources in each category. Never clear content."""
+    owners = select(GoogleDriveConnection.user_id)
+    if automatic:
+        owners = owners.outerjoin(UserSettings, UserSettings.user_id == GoogleDriveConnection.user_id).where(
+            or_(UserSettings.user_id.is_(None), UserSettings.automatic_backup_enabled.is_(True)))
+    if owner_id is not None:
+        owners = owners.where(GoogleDriveConnection.user_id == owner_id)
+    owners = owners.subquery()
+    eligible = select(owners.c.user_id)
+    jobs = []
+    documents = db.execute(select(Document.id, Document.owner_user_id).where(
+        Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
+        or_(Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None)),
+    ).order_by(Document.created_at, Document.id).limit(limit)).all()
+    jobs.extend((Document, rid, owner, ("content",)) for rid, owner in documents)
+    versions = db.execute(select(DocumentFormatVersion.id, Document.owner_user_id).join(
+        Document, Document.id == DocumentFormatVersion.document_id).where(
+        Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
+        DocumentFormatVersion.is_deleted.is_(False),
+        or_(DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None)),
+    ).order_by(DocumentFormatVersion.created_at, DocumentFormatVersion.id).limit(limit)).all()
+    jobs.extend((DocumentFormatVersion, rid, owner, ("content_json", "content_html")) for rid, owner in versions)
+    templates = db.execute(select(LegalTemplateVersion.id, LegalTemplate.created_by,
+        LegalTemplateVersion.storage_owner_user_id).join(LegalTemplate).where(
+        LegalTemplate.template_scope == "custom",
+        or_(LegalTemplateVersion.storage_owner_user_id.in_(eligible),
+            LegalTemplateVersion.storage_owner_user_id.is_(None) & LegalTemplate.created_by.in_(eligible)),
+        or_(LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None)),
+    ).order_by(LegalTemplateVersion.created_at, LegalTemplateVersion.id).limit(limit)).all()
+    jobs.extend((LegalTemplateVersion, rid, storage_owner or creator, TemplateContentStorage.FIELDS)
+                for rid, creator, storage_owner in templates)
+    audio = db.execute(select(AudioRecording.id, AudioRecording.user_id).where(
+        AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
+        AudioRecording.file_data.is_not(None), AudioRecording.backup_status != "backed_up",
+    ).order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
+    counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio)}
+    for model, rid, owner, fields in jobs:
+        try:
+            counts["backed_up" if stage(db, model, rid, owner, fields) else "failed"] += 1
+        except Exception as exc:
+            db.rollback()
+            counts["failed"] += 1
+            log.warning("Canonical backup failed: model=%s exception=%s", model.__name__, type(exc).__name__)
+    for rid, owner in audio:
+        try:
+            GoogleDriveService.backup_recording(db, str(owner), rid)
+            counts["backed_up"] += 1
+        except Exception as exc:
+            db.rollback()
+            counts["failed"] += 1
+            log.warning("Audio backup failed: %s", type(exc).__name__)
+    return counts
