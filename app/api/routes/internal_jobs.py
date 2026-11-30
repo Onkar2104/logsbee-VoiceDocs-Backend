@@ -9,7 +9,7 @@ from app.db.session import engine, SessionLocal
 from app.services.document_service import DocumentService
 
 router = APIRouter(prefix="/internal/jobs", tags=["Internal jobs"])
-LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462304}
+LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462304, "retention-notifications": 81462305}
 
 
 @router.post("/{job}", include_in_schema=False)
@@ -21,6 +21,7 @@ def run_job(job: str, authorization: str = Header(default="")):
         raise HTTPException(401, "Invalid job credentials.")
     enabled = {
         "backup": settings.cron_backup_enabled,
+        "retention-notifications": settings.cron_expiration_notifications_enabled,
         "expire-content": settings.cron_content_expiration_enabled,
         "trash-cleanup": settings.cron_trash_cleanup_enabled,
         "payment-reminders": settings.cron_payment_reminders_enabled and settings.payment_reminder_worker_enabled,
@@ -42,6 +43,10 @@ def run_job(job: str, authorization: str = Header(default="")):
                 from app.services.content_retention_worker import expire_unbacked_content
                 with SessionLocal() as db:
                     result = expire_unbacked_content(db, dry_run=not settings.content_expiration_apply_enabled)
+            elif job == "retention-notifications":
+                from app.services.content_retention_notices import generate_retention_notices
+                with SessionLocal() as db:
+                    result = generate_retention_notices(db)
             elif job == "backup":
                 from app.services.content_backup_worker import run_backup
                 with SessionLocal() as db:
@@ -55,5 +60,9 @@ def run_job(job: str, authorization: str = Header(default="")):
                 result = {}
             return {"status": "finished", "job": job, "result": result}
         finally:
-            lock_connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCKS[job]})
-            lock_connection.commit()
+            try:
+                lock_connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCKS[job]})
+                lock_connection.commit()
+            except Exception:
+                lock_connection.invalidate()
+                raise
