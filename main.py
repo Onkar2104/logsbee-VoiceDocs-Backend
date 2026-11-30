@@ -4,6 +4,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.internal_jobs import router as internal_jobs_router
 from app.api.routes.employee_workload import router as employee_workload_router
 from app.api.routes.payments import router as payments_router
 from app.api.routes.legal_templates import router as legal_templates_router
@@ -52,7 +53,8 @@ app = FastAPI(title=settings.app_name, debug=settings.debug, version="0.1.0")
 @app.on_event("startup")
 async def start_trash_cleanup():
     global _trash_purge_task
-    _trash_purge_task = asyncio.create_task(_purge_expired_trash_periodically())
+    # External CRON owns scheduled cleanup; do not run a competing startup loop.
+    _trash_purge_task = None
 
 
 @app.on_event("shutdown")
@@ -75,6 +77,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(internal_jobs_router, prefix=settings.api_v1_prefix)
 app.include_router(employee_workload_router, prefix=settings.api_v1_prefix)
 app.include_router(payments_router, prefix=settings.api_v1_prefix)
 app.include_router(legal_templates_router, prefix=settings.api_v1_prefix)
