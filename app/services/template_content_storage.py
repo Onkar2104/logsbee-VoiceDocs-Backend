@@ -1,0 +1,48 @@
+"""Resolve template content without persisting externally stored payloads."""
+import hashlib
+import json
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from app.services.drive_content_storage import DriveContentStorage
+
+
+class TemplateContentStorage:
+    ROOT = Path(__file__).resolve().parents[1] / "resources" / "legal_templates"
+    FIELDS = ("content_html", "original_content_html", "formatted_content_html")
+
+    @classmethod
+    def validate(cls, payload):
+        if (not isinstance(payload, dict) or payload.get("schema_version") != 1
+                or not isinstance(payload.get("content_html"), str)
+                or any(payload.get(field) is not None and not isinstance(payload[field], str)
+                       for field in cls.FIELDS)):
+            raise HTTPException(502, "Invalid template content payload.")
+        return {field: payload.get(field) for field in cls.FIELDS}
+
+    @classmethod
+    def repository_content(cls, resource_path, expected_sha256):
+        root = cls.ROOT.resolve()
+        path = (root / resource_path).resolve()
+        if not path.is_relative_to(root) or path.suffix != ".json":
+            raise HTTPException(502, "Invalid system template resource.")
+        try:
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != expected_sha256:
+                raise HTTPException(502, "System template integrity check failed.")
+            return cls.validate(json.loads(raw.decode("utf-8")))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(502, "System template resource unavailable.") from exc
+
+    @classmethod
+    def drive_content(cls, db, owner_id, file_id, expected_sha256):
+        return cls.validate(DriveContentStorage.download(
+            db, owner_id, file_id, expected_sha256))
+
+    @classmethod
+    def upload_custom(cls, db, owner_id, version):
+        payload = {"schema_version": 1, **{
+            field: getattr(version, field) for field in cls.FIELDS}}
+        cls.validate(payload)
+        return DriveContentStorage.upload(db, owner_id, version.id, payload)
