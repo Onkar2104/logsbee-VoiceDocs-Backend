@@ -66,24 +66,31 @@ class TemplateContentStorage:
 
     @classmethod
     def resolve(cls, db, template, version):
-        """Resolve only the storage provider permitted by the template scope."""
-        if version.content_expired_at is not None:
+        """Prefer retained local content, otherwise read the verified external copy."""
+        if getattr(version, "content_expired_at", None) is not None:
             raise HTTPException(410, "Template content has expired.")
-        if template.template_scope == "system" and version.repository_content_path and version.canonical_content_sha256:
-            return cls.repository_content(
-                version.repository_content_path, version.canonical_content_sha256)
-        if template.template_scope == "custom" and version.canonical_drive_file_id and version.canonical_content_sha256:
-            if not version.storage_owner_user_id or not version.canonical_content_sha256:
-                raise HTTPException(502, "Custom template storage metadata is incomplete.")
-            try:
-                return cls.drive_content(db, version.storage_owner_user_id,
-                                         version.canonical_drive_file_id,
-                                         version.canonical_content_sha256)
-            except HTTPException:
-                # During migration a verified fallback is still retained locally.
-                if version.content_html and version.fallback_created_at is not None:
-                    return cls.validate({"schema_version": 1, **{
-                        field: getattr(version, field) for field in cls.FIELDS}})
-                raise
+        if getattr(version, "fallback_created_at", None) is None:
+            digest = getattr(version, "canonical_content_sha256", None)
+            path = getattr(version, "repository_content_path", None)
+            file_id = getattr(version, "canonical_drive_file_id", None)
+            if template.template_scope == "system" and path and digest:
+                return cls.repository_content(path, digest)
+            if template.template_scope == "custom" and file_id and digest:
+                owner = getattr(version, "storage_owner_user_id", None)
+                if not owner:
+                    raise HTTPException(502, "Custom template storage metadata is incomplete.")
+                return cls.drive_content(db, owner, file_id, digest)
         return cls.validate({"schema_version": 1, **{
-            field: getattr(version, field) for field in cls.FIELDS}})
+            field: getattr(version, field, None) for field in cls.FIELDS}})
+
+    @classmethod
+    def hydrate(cls, db, template, version):
+        """Materialize a cleared version for read-only consumers without ORM writes."""
+        if getattr(version, "content_expired_at", None) is not None:
+            raise HTTPException(410, "Template content has expired.")
+        if (getattr(version, "fallback_created_at", None) is None
+                and getattr(version, "canonical_content_sha256", None)):
+            from sqlalchemy.orm.attributes import set_committed_value
+            for field, value in cls.resolve(db, template, version).items():
+                set_committed_value(version, field, value)
+        return version
