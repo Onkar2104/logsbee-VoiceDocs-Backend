@@ -28,10 +28,11 @@ class TemplateContentStorage:
 
     @classmethod
     def repository_content(cls, resource_path, expected_sha256):
-        if resource_path.startswith("catalog:"):
-            from app.services.legal_template_seed import collect_drafts
-            key = resource_path.removeprefix("catalog:")
-            draft = next((item for item in collect_drafts() if item["template_key"] == key), None)
+        if resource_path.startswith(("catalog:", "catalog-v1:")):
+            from app.resources.legal_templates.v1.legal_template_drafts import get_primary_drafts
+            from app.resources.legal_templates.v1.legal_supporting_template_drafts import get_supporting_drafts
+            key = resource_path.split(":", 1)[1]
+            draft = next((item for item in get_primary_drafts() + get_supporting_drafts() if item["template_key"] == key), None)
             if draft is None:
                 raise HTTPException(502, "System template catalog entry unavailable.")
             payload = {"schema_version": 1, "content_html": draft["content_html"],
