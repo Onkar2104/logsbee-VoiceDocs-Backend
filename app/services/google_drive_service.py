@@ -252,10 +252,14 @@ class GoogleDriveService:
         )
         response = GoogleDriveService._drive_request(
             "POST", f"{UPLOAD_API}/files", token,
-            params={"uploadType": "multipart", "fields": "id,name,mimeType,size"},
+            params={"uploadType": "multipart", "fields": "id,name,mimeType,size,md5Checksum"},
             headers={"Content-Type": f"multipart/related; boundary={boundary}"}, content=body,
         )
         remote = response.json()
+        import hashlib
+        if (not remote.get("id") or str(remote.get("size")) != str(len(audio))
+                or remote.get("md5Checksum") != hashlib.md5(audio).hexdigest()):
+            raise HTTPException(status_code=502, detail="Google Drive audio upload could not be verified.")
         item = db.get(AudioRecording, recording_id) if recording_id else None
         if item is None:
             item = AudioRecording(
@@ -268,6 +272,7 @@ class GoogleDriveService:
             )
             db.add(item)
         item.drive_file_id = remote["id"]
+        item.file_data = None
         item.backup_status = "backed_up"
         item.last_backup_at = datetime.now(timezone.utc)
         db.commit()
