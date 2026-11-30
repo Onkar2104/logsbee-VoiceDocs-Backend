@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     cron_content_expiration_enabled: bool = False
     cron_expiration_notifications_enabled: bool = False
     content_retention_days: int = 15
+    content_expiration_apply_enabled: bool = False
     cron_trash_cleanup_enabled: bool = False
     cron_payment_reminders_enabled: bool = False
     payment_email_enabled: bool = False
