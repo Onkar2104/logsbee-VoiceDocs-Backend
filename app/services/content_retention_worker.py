@@ -16,18 +16,18 @@ def retention_inventory(db, *, now=None):
         raise ValueError("Content retention must be 15 days.")
     categories = {
         "documents": select(Document).where(Document.is_deleted.is_(False),
-            Document.canonical_content_sha256.is_(None), Document.content_expired_at.is_(None)),
+            Document.canonical_content_sha256.is_(None), Document.backup_status != "backed_up", Document.content_expired_at.is_(None)),
         "versions": select(DocumentFormatVersion).join(Document,
             Document.id == DocumentFormatVersion.document_id).where(
             Document.is_deleted.is_(False), DocumentFormatVersion.is_deleted.is_(False),
             DocumentFormatVersion.canonical_content_sha256.is_(None),
-            DocumentFormatVersion.content_expired_at.is_(None)),
+            DocumentFormatVersion.backup_status != "backed_up", DocumentFormatVersion.content_expired_at.is_(None)),
         "custom_templates": select(LegalTemplateVersion).join(LegalTemplate).where(
             LegalTemplate.template_scope == "custom", LegalTemplateVersion.canonical_content_sha256.is_(None),
             LegalTemplateVersion.content_expired_at.is_(None)),
         "audio": select(AudioRecording).where(AudioRecording.is_deleted.is_(False),
             AudioRecording.file_data.is_not(None), AudioRecording.content_expired_at.is_(None),
-            AudioRecording.drive_file_id.is_(None)),
+            AudioRecording.drive_file_id.is_(None), AudioRecording.backup_status != "backed_up"),
         "transcripts": select(AudioRecording).where(AudioRecording.is_deleted.is_(False),
             AudioRecording.transcript.is_not(None), AudioRecording.transcript_expired_at.is_(None),
             AudioRecording.transcript_drive_file_id.is_(None), AudioRecording.transcript_sha256.is_(None)),
@@ -62,7 +62,8 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
         ("versions", DocumentFormatVersion, select(DocumentFormatVersion).where(
             DocumentFormatVersion.canonical_content_sha256.is_(None),
             DocumentFormatVersion.backup_status != "backed_up",
-            DocumentFormatVersion.is_deleted.is_(False))),
+            DocumentFormatVersion.is_deleted.is_(False),
+            DocumentFormatVersion.document_id.in_(select(Document.id).where(Document.is_deleted.is_(False))))),
         ("custom_templates", LegalTemplateVersion, select(LegalTemplateVersion).where(
             LegalTemplateVersion.template_id.in_(select(LegalTemplate.id).where(
                 LegalTemplate.template_scope == "custom")),
