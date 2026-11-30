@@ -69,11 +69,11 @@ class DocumentService:
             for permission in ("cases.create", "cases.view"):
                 ClientService.get_visible(db, user, data.client_id, permission)
         remote = None
-        if cls._automatic_backup_enabled(db, uuid.UUID(user.id)):
-            try:
-                remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
-            except HTTPException:
-                remote = None
+        try:
+            remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
+        except HTTPException:
+            db.rollback()
+            remote = None
         # Drive helpers may commit; revalidate under a parent lock before saving.
         DocumentAssociationService.validate(db, user, data.client_id, data.case_id, lock=True)
         case_id = data.case_id
