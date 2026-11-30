@@ -192,8 +192,10 @@ class DocumentService:
         from app.integrations.logsbee.client import logsbee_client
         results = []
         member_cache = {}
+        from app.services.content_storage_status import storage_fields
         for document in documents:
             item = {
+                **storage_fields(document),
                 "id": document.id,
                 "title": document.title,
                 "content": document.content,
