@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models.client import utc_now
-from app.models.legal_template import LegalTemplateVersion
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_activation import LegalTemplateActivation
@@ -106,7 +106,8 @@ class WorkspaceAnalysis:
                 version.analyzed_at = None
                 status = "failed"
             else:
-                version.canonical_content_sha256 = None
+                template = db.get(LegalTemplate, version.template_id)
+                TemplateContentStorage.reopen_for_write(db, template, version)
                 version.content_html = result["content_html"]
                 version.field_schema = result["field_schema"]
                 version.analysis_content_hash = digest
