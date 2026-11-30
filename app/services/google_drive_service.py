@@ -235,6 +235,16 @@ class GoogleDriveService:
         transcript: str | None = None, document_id: uuid.UUID | None = None,
         recording_id: uuid.UUID | None = None,
     ) -> dict | None:
+        if recording_id is not None:
+            existing = db.scalar(select(AudioRecording).where(
+                AudioRecording.id == recording_id,
+                AudioRecording.user_id == GoogleDriveService._user_id(user_id),
+                AudioRecording.is_deleted.is_(False),
+            ))
+            if existing is None:
+                raise HTTPException(404, "Recording not found.")
+            if existing.content_expired_at is not None:
+                raise HTTPException(410, "Recording content has expired.")
         connection = GoogleDriveService.connection(db, user_id)
         if not connection:
             return None
@@ -260,7 +270,15 @@ class GoogleDriveService:
         if (not remote.get("id") or str(remote.get("size")) != str(len(audio))
                 or remote.get("md5Checksum") != hashlib.md5(audio).hexdigest()):
             raise HTTPException(status_code=502, detail="Google Drive audio upload could not be verified.")
-        item = db.get(AudioRecording, recording_id) if recording_id else None
+        item = None
+        if recording_id is not None:
+            item = db.scalar(select(AudioRecording).where(
+                AudioRecording.id == recording_id,
+                AudioRecording.user_id == GoogleDriveService._user_id(user_id),
+                AudioRecording.is_deleted.is_(False),
+            ).with_for_update().execution_options(populate_existing=True))
+            if item is None or item.content_expired_at is not None or item.file_data != audio:
+                raise HTTPException(409, "Recording changed during backup.")
         if item is None:
             item = AudioRecording(
                 user_id=GoogleDriveService._user_id(user_id),
@@ -419,6 +437,8 @@ class GoogleDriveService:
         ))
         if not item:
             raise HTTPException(status_code=404, detail="Recording not found.")
+        if item.content_expired_at is not None:
+            raise HTTPException(410, "Recording content has expired.")
         if item.backup_status == "backed_up" and item.drive_file_id:
             return {"backup_status": "backed_up", "message": "Recording is already backed up."}
         if item.file_data is None:
@@ -441,6 +461,8 @@ class GoogleDriveService:
         ))
         if not item:
             raise HTTPException(status_code=404, detail="Recording not found.")
+        if item.content_expired_at is not None:
+            raise HTTPException(410, "Recording content has expired.")
         if item.file_data is not None:
             return item.file_data, item.file_name, item.mime_type
         connection = GoogleDriveService.connection(db, user_id)
