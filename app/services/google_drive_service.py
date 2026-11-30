@@ -287,6 +287,7 @@ class GoogleDriveService:
                 mime_type=remote.get("mimeType", mime_type),
                 file_size=int(remote.get("size", len(audio))),
                 duration_seconds=duration, language=language, transcript=transcript,
+                transcript_fallback_created_at=datetime.now(timezone.utc) if transcript is not None else None,
             )
             db.add(item)
         item.drive_file_id = remote["id"]
@@ -296,8 +297,11 @@ class GoogleDriveService:
         item.last_backup_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(item)
+        from app.services.audio_transcript_storage import backup_transcript_best_effort
+        transcript_backup_status = backup_transcript_best_effort(db, user_id, item.id)
         return {"id": str(item.id), "file_name": item.file_name,
-                "drive_file_id": item.drive_file_id, "backup_status": item.backup_status}
+                "drive_file_id": item.drive_file_id, "backup_status": item.backup_status,
+                "transcript_backup_status": transcript_backup_status}
 
     @staticmethod
     def _documents_folder(db: Session, connection: GoogleDriveConnection, token: str) -> str:
@@ -467,7 +471,10 @@ class GoogleDriveService:
                 current.file_data = None
                 current.fallback_created_at = None
                 db.commit()
-            return {"backup_status": "backed_up", "message": "Recording is already backed up."}
+            from app.services.audio_transcript_storage import backup_transcript_best_effort
+            status = backup_transcript_best_effort(db, user_id, recording_id)
+            return {"backup_status": "backed_up", "transcript_backup_status": status,
+                    "message": "Recording is already backed up."}
         if item.file_data is None:
             raise HTTPException(status_code=409, detail="The database copy of this recording is unavailable.")
         saved = GoogleDriveService.upload_recording(
@@ -478,7 +485,7 @@ class GoogleDriveService:
         )
         if not saved:
             raise HTTPException(status_code=409, detail="Connect Google Drive to back up this recording.")
-        return {"backup_status": "backed_up", "message": "Recording backed up to Google Drive."}
+        return {"backup_status": "backed_up", "transcript_backup_status": saved.get("transcript_backup_status"), "message": "Recording backed up to Google Drive."}
 
     @staticmethod
     def download(db: Session, user_id: str, recording_id: uuid.UUID) -> tuple[bytes, str, str]:
@@ -600,8 +607,8 @@ class GoogleDriveService:
         item = db.get(AudioRecording, recording_id)
         if not item or not item.is_deleted or not GoogleDriveService._can_manage_recording(db, item, user):
             raise HTTPException(status_code=404, detail="Deleted audio recording not found.")
-        if item.drive_file_id:
-            GoogleDriveService.delete_drive_file(db, str(item.user_id), item.drive_file_id)
+        for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
+            GoogleDriveService.delete_drive_file(db, str(item.user_id), file_id)
         db.delete(item)
         db.commit()
         return {"message": "Audio recording permanently deleted."}
