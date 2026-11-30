@@ -16,7 +16,7 @@ def resource(monkeypatch):
         id=uuid4(), owner_user_id=owner, is_deleted=False,
         content_expired_at=None, fallback_created_at=datetime.now(timezone.utc),
         canonical_drive_file_id="remote-file", canonical_content_sha256="digest",
-        backup_status="backed_up", content="<p>Original text</p>",
+        backup_status="backed_up", content="<p>Original text</p>", template_values_snapshot=None,
     )
     db = MagicMock()
     db.get.return_value = row
@@ -85,3 +85,40 @@ def test_expired_content_rejected(resource):
     row.content_expired_at = datetime.now(timezone.utc)
     assert not cleanup.clear_verified(db, Document, row.id, owner)
     download.assert_not_called()
+
+
+def test_case_snapshot_requires_complete_backup(resource, monkeypatch):
+    db, row, owner, download = resource
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    row.template_values_snapshot = '{"client.name":"Example"}'
+    assert not cleanup.clear_verified(db, Document, row.id, owner, dry_run=False)
+    assert row.template_values_snapshot == '{"client.name":"Example"}'
+    assert row.content == "<p>Original text</p>"
+    db.commit.assert_not_called()
+
+
+def test_case_snapshot_verified_and_cleared_together(resource, monkeypatch):
+    db, row, owner, download = resource
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    row.template_values_snapshot = '{"client.name":"Example"}'
+    download.return_value = {"schema_version": 1, "content": row.content,
+                             "template_values_snapshot": row.template_values_snapshot}
+    assert cleanup.clear_verified(db, Document, row.id, owner, dry_run=False)
+    assert row.content == ""
+    assert row.template_values_snapshot is None
+    assert row.fallback_created_at is None
+    db.commit.assert_called_once()
+
+
+def test_concurrent_snapshot_change_prevents_cleanup(resource, monkeypatch):
+    db, row, owner, download = resource
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    row.template_values_snapshot = '{"client.name":"Old"}'
+    def changed(*args):
+        row.template_values_snapshot = '{"client.name":"New"}'
+        return {"schema_version": 1, "content": row.content,
+                "template_values_snapshot": '{"client.name":"Old"}'}
+    download.side_effect = changed
+    assert not cleanup.clear_verified(db, Document, row.id, owner, dry_run=False)
+    assert row.template_values_snapshot == '{"client.name":"New"}'
+    db.commit.assert_not_called()
