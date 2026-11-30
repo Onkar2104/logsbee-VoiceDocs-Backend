@@ -60,6 +60,12 @@ class LegalTemplateVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     language_code: Mapped[str] = mapped_column(String(35), nullable=False)
     content_html: Mapped[str] = mapped_column(Text, nullable=False)
+    repository_content_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    storage_owner_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     original_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     formatted_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     analysis_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending", default="pending")
