@@ -9,7 +9,7 @@ from app.db.session import engine, SessionLocal
 from app.services.document_service import DocumentService
 
 router = APIRouter(prefix="/internal/jobs", tags=["Internal jobs"])
-LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462304, "retention-notifications": 81462305}
+LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462303, "retention-notifications": 81462305}
 
 
 @router.post("/{job}", include_in_schema=False)
