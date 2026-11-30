@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -13,6 +14,7 @@ from app.models.user_settings import UserSettings
 from app.services.document_service import DocumentService
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.google_drive_service import GoogleDriveService
+from app.services.audio_transcript_storage import read_transcript, transcript_status
 
 router = APIRouter(tags=["Google Drive"])
 
@@ -127,6 +129,21 @@ def backup_pending_files(
     }
 
 
+def recording_transcript_fields(db, item):
+    status = transcript_status(item)
+    try:
+        value = read_transcript(db, item)
+        unavailable = False
+    except HTTPException:
+        # Do not hide playable recordings when transcript access fails.
+        value = None
+        unavailable = status != "expired"
+    return {"transcript": value, "transcript_backup_status": status,
+            "transcript_unavailable": unavailable,
+            "transcript_fallback_created_at": item.transcript_fallback_created_at,
+            "transcript_expired_at": item.transcript_expired_at}
+
+
 @router.get("/recordings")
 def list_recordings(
     page: int = Query(default=1, ge=1),
@@ -143,7 +160,9 @@ def list_recordings(
             "file_size": item.file_size,
             "duration_seconds": item.duration_seconds,
             "language": item.language,
-            "transcript": item.transcript,
+            **recording_transcript_fields(db, item),
+            "fallback_created_at": item.fallback_created_at,
+            "content_expired_at": item.content_expired_at,
             "backup_status": item.backup_status,
             "document_id": str(item.document_id) if item.document_id else None,
             "created_at": item.created_at.isoformat(),
@@ -187,6 +206,24 @@ def backup_recording(
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
     return GoogleDriveService.backup_recording(db, user.id, recording_id)
+
+
+@router.get("/recordings/{recording_id}/transcript")
+def recording_transcript(
+    recording_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from sqlalchemy import select
+    from app.models.google_drive import AudioRecording
+    item = db.scalar(select(AudioRecording).where(
+        AudioRecording.id == recording_id,
+        AudioRecording.user_id == GoogleDriveService._user_id(user.id),
+        AudioRecording.is_deleted.is_(False)))
+    if item is None:
+        raise HTTPException(404, "Recording not found.")
+    return {"transcript": read_transcript(db, item),
+            "transcript_backup_status": transcript_status(item)}
 
 
 @router.get("/recordings/{recording_id}/content")
@@ -265,6 +302,7 @@ def upload_recording(
             duration_seconds=duration,
             language=language,
             transcript=transcript,
+            transcript_fallback_created_at=datetime.now(timezone.utc) if transcript is not None else None,
         )
         db.add(item)
         db.commit()
