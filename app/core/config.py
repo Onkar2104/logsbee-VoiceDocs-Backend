@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     document_ai_fallback_timeout_seconds: float = 60.0
 
     voicedocs_reminder_service_token: str = ""
+    cron_enabled: bool = False
+    cron_secret: str = ""
+    cron_trash_cleanup_enabled: bool = False
+    cron_payment_reminders_enabled: bool = False
     payment_email_enabled: bool = False
     payment_reminder_worker_enabled: bool = False
     payment_reminder_email_enabled: bool = False
