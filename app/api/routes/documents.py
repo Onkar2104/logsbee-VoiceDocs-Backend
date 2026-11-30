@@ -57,6 +57,8 @@ def _lock_document_for_version_write(db: Session, document):
 
 def _stage_version_content(db, document, version):
     from app.services.drive_content_storage import DriveContentStorage
+    if version.content_expired_at is not None:
+        return False
     version_id = version.id
     payload = {"schema_version": 1, "content_json": version.content_json, "content_html": version.content_html}
     try:
@@ -68,7 +70,7 @@ def _stage_version_content(db, document, version):
         DocumentFormatVersion.id == version_id,
         DocumentFormatVersion.is_deleted.is_(False),
     ).populate_existing().with_for_update().one_or_none()
-    if current is None or current.content_json != payload["content_json"] or current.content_html != payload["content_html"]:
+    if current is None or current.content_expired_at is not None or current.content_json != payload["content_json"] or current.content_html != payload["content_html"]:
         db.rollback()
         return False
     current.canonical_drive_file_id = remote["file_id"]
@@ -339,6 +341,8 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id, DocumentFormatVersion.is_deleted.is_(False)).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     if (version.legal_metadata or {}).get("source") == "pre_template_refresh":
         raise HTTPException(409, "Preserved content is read-only. Save a new version instead.")
     try:
@@ -391,9 +395,11 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
     document = DocumentService._get_visible_document(db, document_id, user)
     if not DocumentService._can_manage(document, user):
         raise HTTPException(status_code=403, detail="Only the document owner or Account Admin can back up this formatted version.")
-    version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id).first()
+    version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id, DocumentFormatVersion.is_deleted.is_(False)).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     try:
         if version.drive_file_id:
             remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", version.content_html)
@@ -440,6 +446,8 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
     ).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     content_json, content_html = version.content_json, version.content_html
     if not content_json and not content_html and version.canonical_drive_file_id and version.canonical_content_sha256:
         from app.services.drive_content_storage import DriveContentStorage
@@ -473,6 +481,8 @@ def set_active_document_version(document_id: uuid.UUID, version_id: uuid.UUID, d
     ).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     document.active_format_version_id = version.id
     document.updated_by = uuid.UUID(user.id)
     document.updated_at = datetime.now(timezone.utc)
