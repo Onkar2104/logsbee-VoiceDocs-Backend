@@ -512,6 +512,14 @@ class DocumentFormattingService:
         return "".join(parts)
 
     @classmethod
+    def _template_source_fallback(cls, source: str) -> tuple[dict, str]:
+        # No generated headings, numbering, placeholders or altered punctuation.
+        # The document route retains the original sanitized HTML layout.
+        structured = {"blocks": [{"type": "paragraph", "text": source}],
+                      "formatting_fallback": True}
+        return structured, cls._to_html(structured)
+
+    @classmethod
     def format_transcript(
         cls,
         transcript: str,
@@ -830,7 +838,10 @@ class DocumentFormattingService:
             data = response.json()
             raw = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(raw)
-        except HTTPException:
+        except HTTPException as exc:
+            if template_improvement and legal_context and exc.status_code in (502, 503):
+                logger.warning("Template improvement provider unavailable; preserving source layout")
+                return cls._template_source_fallback(source)
             raise
         except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as exc:
             # Log diagnostic metadata only. Never log transcript text, API keys,
@@ -841,6 +852,9 @@ class DocumentFormattingService:
                 type(exc).__name__,
                 status_code,
             )
+            if template_improvement and legal_context:
+                logger.warning("Template improvement response unavailable; preserving source layout")
+                return cls._template_source_fallback(source)
             if status_code == 503:
                 raise HTTPException(status_code=503, detail="AI formatting is temporarily unavailable. Please try again in a moment.") from exc
             raise HTTPException(status_code=502, detail="Document formatting is temporarily unavailable. Please try again.") from exc
@@ -908,6 +922,9 @@ class DocumentFormattingService:
                     "Legal formatting correction attempt failed validation or provider request (exception_type=%s)",
                     type(retry_error).__name__,
                 )
+                if template_improvement and legal_context:
+                    logger.warning("Template improvement validation failed; preserving source layout")
+                    return cls._template_source_fallback(source)
                 # Last-resort safe output: retain every original segment in
                 # sequence. Never return the model's altered legal wording.
                 if legal_context and legal_context.get("document_type_id") == "divorce-petition-draft":
@@ -933,6 +950,14 @@ class DocumentFormattingService:
                     "Legal formatting used verbatim source fallback after validation failure (original_error=%s)",
                     validation_error.detail,
                 )
+
+        if template_improvement and legal_context:
+            html = cls._to_html(structured)
+            _, visible = sanitize_editor_html(html)
+            if " ".join(visible.split()) != " ".join(source.split()):
+                logger.warning("Template improvement changed visible wording; preserving source layout")
+                return cls._template_source_fallback(source)
+            return structured, html
 
         if legal_context and legal_context.get("document_type_id") == "divorce-petition-draft":
             structured = cls._normalize_divorce_petition_layout(structured)
