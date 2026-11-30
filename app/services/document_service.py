@@ -294,7 +294,7 @@ class DocumentService:
             raise HTTPException(410, "Document content expired after 15 days without backup.")
         # Database content is canonical. Fetch from Drive only for legacy records
         # created before database fallback storage was introduced.
-        if not document.content and document.canonical_drive_file_id and document.canonical_content_sha256:
+        if not document.content and document.canonical_drive_file_id and document.canonical_content_sha256 and document.fallback_created_at is None:
             from app.services.drive_content_storage import DriveContentStorage
             from sqlalchemy.orm.attributes import set_committed_value
             payload = DriveContentStorage.download(
@@ -304,7 +304,7 @@ class DocumentService:
             if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
                 raise HTTPException(502, "Invalid canonical document content.")
             set_committed_value(document, "content", payload["content"])
-        elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id:
+        elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id and document.fallback_created_at is None:
             try:
                 document.content = GoogleDriveService.download_document(
                     db, str(document.owner_user_id), document.drive_file_id
@@ -426,8 +426,10 @@ class DocumentService:
         for key in metadata_fields.intersection(changes):
             setattr(document, key, changes[key])
         document.title = title
-        if document.content != content:
+        if document.content != content or document.fallback_created_at is None:
             document.canonical_content_sha256 = None
+            if document.fallback_created_at is None:
+                document.fallback_created_at = datetime.now(timezone.utc)
         document.content = content
         document.backup_status = "not_backed_up"
         document.updated_by = uuid.UUID(user.id)
