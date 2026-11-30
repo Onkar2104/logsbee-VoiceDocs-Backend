@@ -19,6 +19,8 @@ def stage(db, model, row_id, owner_id, fields):
     row = db.get(model, row_id)
     if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
         return False
+    if row.fallback_created_at is None and row.canonical_content_sha256 and row.canonical_drive_file_id:
+        return True
     snapshot = {name: getattr(row, name) for name in fields}
     if row.canonical_content_sha256 and row.canonical_drive_file_id:
         # A matching digest alone is not enough if a different writer edited the row.
@@ -28,11 +30,12 @@ def stage(db, model, row_id, owner_id, fields):
                              allow_nan=False, separators=(",", ":")).encode("utf-8")
         if sha256(encoded).hexdigest() == row.canonical_content_sha256:
             return True
+    fallback_age = row.fallback_created_at
     db.commit()
     remote = DriveContentStorage.upload(db, owner_id, row_id, {"schema_version": 1, **snapshot})
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
-    if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or any(
+    if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or any(
             getattr(current, name) != value for name, value in snapshot.items()):
         db.rollback()
         return False
@@ -45,6 +48,26 @@ def stage(db, model, row_id, owner_id, fields):
     current.canonical_content_sha256 = remote["sha256"]
     db.commit()
     return True
+
+
+def backup_custom_template_after_commit(db, version_id):
+    """Best-effort immediate backup; call only after the authorized write commits."""
+    try:
+        version = db.get(LegalTemplateVersion, version_id)
+        if version is None or version.content_expired_at is not None:
+            return False
+        template = db.get(LegalTemplate, version.template_id)
+        if template is None or template.template_scope != "custom":
+            return False
+        owner_id = version.storage_owner_user_id or template.created_by
+        if not owner_id or not GoogleDriveService.connection(db, str(owner_id)):
+            return False
+        return stage(db, LegalTemplateVersion, version_id, owner_id,
+                     TemplateContentStorage.FIELDS)
+    except Exception as exc:
+        db.rollback()
+        log.warning("Immediate template backup deferred: error=%s", type(exc).__name__)
+        return False
 
 
 def run_backup(db, *, owner_id=None, automatic=True, limit=25):
