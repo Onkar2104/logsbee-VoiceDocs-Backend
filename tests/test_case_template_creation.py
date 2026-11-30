@@ -46,7 +46,7 @@ def test_direct_backup_ignores_retry_preference(monkeypatch, enabled):
     monkeypatch.setattr(DocumentService, "backup", backup)
     backup_committed_case_document(db, user, document_id)
     preference.assert_not_called()
-    backup.assert_called_once_with(db, document_id)
+    backup.assert_called_once_with(db, document_id, user)
 
 
 def test_backup_failure_preserves_committed_transaction(monkeypatch):
