@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, false
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Text, UniqueConstraint, false, literal_column
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,6 +18,11 @@ class Client(Base):
         UniqueConstraint("account_id", "id", name="uq_clients_account_id"),
         UniqueConstraint("account_id", "phone_number", name="uq_clients_account_phone"),
         CheckConstraint("(aadhaar_encrypted IS NULL AND aadhaar_last_four IS NULL) OR (aadhaar_encrypted IS NOT NULL AND aadhaar_last_four IS NOT NULL AND aadhaar_last_four ~ '^[0-9]{4}$')", name="ck_clients_aadhaar_pair"),
+        Index("ix_clients_trgm_first_name", "first_name", postgresql_using="gin", postgresql_ops={"first_name": "gin_trgm_ops"}),
+        Index("ix_clients_trgm_last_name", "last_name", postgresql_using="gin", postgresql_ops={"last_name": "gin_trgm_ops"}),
+        Index("ix_clients_trgm_full_name", literal_column("(first_name || ' ' || last_name)").label("full_name"), postgresql_using="gin", postgresql_ops={"full_name": "gin_trgm_ops"}),
+        Index("ix_clients_trgm_phone_number", "phone_number", postgresql_using="gin", postgresql_ops={"phone_number": "gin_trgm_ops"}),
+        Index("ix_clients_trgm_email", "email", postgresql_using="gin", postgresql_ops={"email": "gin_trgm_ops"}),
         Index("ix_clients_account_archive_created", "account_id", "is_archived", "created_at"),
     )
 
