@@ -42,6 +42,8 @@ class AudioRecording(Base):
     document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True)
     drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     file_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utc_now)
+    content_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     backup_status: Mapped[str] = mapped_column(String(20), nullable=False, default="not_backed_up")
     last_backup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
