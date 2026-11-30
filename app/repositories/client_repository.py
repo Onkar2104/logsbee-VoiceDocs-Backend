@@ -37,7 +37,7 @@ class ClientRepository:
             names = (Client.first_name, Client.last_name, full_name)
             exact = or_(*(func.lower(field) == raw.lower() for field in fields))
             if db.get_bind().dialect.name == "postgresql" and len(raw) >= 3 and not any(c.isdigit() or c == "@" for c in raw):
-                fuzzy = or_(*(field.bool_op("%")(raw) for field in names))
+                fuzzy = or_(*(field.bool_op("%", precedence=5)(raw) for field in names))
                 query = query.filter(or_(partial, fuzzy))
                 ranking = [case((exact, 0), (partial, 1), else_=2), func.greatest(*(func.similarity(field, raw) for field in names)).desc()]
             else:
