@@ -55,6 +55,28 @@ def _lock_document_for_version_write(db: Session, document):
     return locked
 
 
+def _stage_version_content(db, document, version):
+    from app.services.drive_content_storage import DriveContentStorage
+    version_id = version.id
+    payload = {"schema_version": 1, "content_json": version.content_json, "content_html": version.content_html}
+    try:
+        remote = DriveContentStorage.upload(db, document.owner_user_id, version_id, payload)
+    except HTTPException:
+        db.rollback()
+        return False
+    current = db.query(DocumentFormatVersion).filter(
+        DocumentFormatVersion.id == version_id,
+        DocumentFormatVersion.is_deleted.is_(False),
+    ).populate_existing().with_for_update().one_or_none()
+    if current is None or current.content_json != payload["content_json"] or current.content_html != payload["content_html"]:
+        db.rollback()
+        return False
+    current.canonical_drive_file_id = remote["file_id"]
+    current.canonical_content_sha256 = remote["sha256"]
+    db.commit()
+    return True
+
+
 @router.post("/{document_id}/export/docx")
 def export_document_docx(
     document_id: uuid.UUID,
@@ -305,6 +327,8 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
         except HTTPException:
             db.rollback()
             version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version.id).first()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at}
 
 @router.put("/{document_id}/versions/{version_id}")
@@ -321,6 +345,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
         html, plain_text = sanitize_editor_html(payload.get("content_html"))
     except (AttributeError, TypeError):
         raise HTTPException(status_code=422, detail="A valid formatted document is required.")
+    version.canonical_content_sha256 = None
     version.content_json = {"blocks": [{"type": "paragraph", "text": plain_text}]}
     version.content_html = html
     version.legal_metadata = (
@@ -358,6 +383,8 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
                 DocumentFormatVersion.document_id == document.id,
             ).first()
     db.refresh(version)
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at, "updated_at": version.updated_at}
 
 @router.post("/{document_id}/versions/{version_id}/backup")
@@ -380,6 +407,8 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
     version.backup_status = "backed_up"
     version.last_backup_at = datetime.now(timezone.utc)
     db.commit()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"backup_status": version.backup_status, "drive_web_view_link": version.drive_web_view_link}
 
 @router.get("/{document_id}/versions")
