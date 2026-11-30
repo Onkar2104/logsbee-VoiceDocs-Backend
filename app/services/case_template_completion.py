@@ -58,6 +58,7 @@ class CaseTemplateCompletion:
             raise HTTPException(409, "Primary document is unavailable.")
         from app.services.document_service import DocumentService
         DocumentService._get_visible_document(db, doc.id, user)
+        DocumentService._with_content(db, doc)
         if write and not DocumentAssociationService.can_manage(doc, user):
             raise HTTPException(403, "Only the document owner or account admin can complete this case.")
         return case, client, version, doc
@@ -138,6 +139,8 @@ class CaseTemplateCompletion:
                     db.flush()
                     preserved_version_id = saved.id
                 doc.canonical_content_sha256 = None
+                if doc.fallback_created_at is None:
+                    doc.fallback_created_at = datetime.now(timezone.utc)
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
                 doc.backup_status = "not_backed_up"
