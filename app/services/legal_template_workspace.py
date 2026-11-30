@@ -8,6 +8,8 @@ from app.models.legal_template import LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_analysis_validation import parse_source
 from app.services.legal_template_languages import normalize_language
+from app.services.template_content_storage import TemplateContentStorage
+from app.models.client import utc_now
 
 
 class LegalTemplateWorkspace:
@@ -56,6 +58,8 @@ class LegalTemplateWorkspace:
             db.add(version)
 
         version.canonical_content_sha256 = None
+        if version.fallback_created_at is None:
+            version.fallback_created_at = utc_now()
         version.original_content_html = original_content_html
         version.formatted_content_html = formatted_content_html
         version.active_content_variant = active_content_variant
@@ -87,7 +91,8 @@ class LegalTemplateWorkspace:
             raise HTTPException(410, "Template content has expired.")
         if source.activated_at is None and source.published_at is None:
             raise HTTPException(409, "Edit the existing draft instead.")
-        if source.original_content_html is None:
+        source_content = TemplateContentStorage.resolve(db, template, source)
+        if source_content["original_content_html"] is None:
             raise HTTPException(409, "Legacy templates require a new reusable source.")
         # One unfinished workspace revision per template and language.
         # The parent lock serializes concurrent revision requests.
@@ -104,7 +109,7 @@ class LegalTemplateWorkspace:
             raise HTTPException(409, "An editable revision already exists for this language. Open it in version history.")
         return cls.save_draft(
             db, user, template_id, language_code=source.language_code,
-            original_content_html=source.original_content_html,
-            formatted_content_html=source.formatted_content_html,
+            original_content_html=source_content["original_content_html"],
+            formatted_content_html=source_content["formatted_content_html"],
             active_content_variant=source.active_content_variant,
         )
