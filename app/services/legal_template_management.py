@@ -43,7 +43,7 @@ class LegalTemplateManagement:
             id=uuid4(), template_id=template.id, version_number=1,
             language_code=data.version.language_code,
             content_html=data.version.content_html, field_schema=field_schema,
-            review_status="draft",
+            review_status="draft", storage_owner_user_id=actor_id,
         )
         db.add(version)
         db.flush()
