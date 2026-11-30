@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -17,6 +17,7 @@ class DocumentFormatVersion(Base):
 
     __tablename__ = "document_format_versions"
     __table_args__ = (
+        Index("ix_document_format_versions_fallback_age", "fallback_created_at"),
         UniqueConstraint("document_id", "version_number", name="uq_document_format_version_number"),
     )
 
