@@ -18,6 +18,7 @@ class Document(Base):
         ForeignKeyConstraint(["account_id", "client_id"], ["clients.account_id", "clients.id"], name="fk_documents_client_account", ondelete="RESTRICT"),
         ForeignKeyConstraint(["account_id", "client_id", "case_id"], ["client_cases.account_id", "client_cases.client_id", "client_cases.id"], name="fk_documents_case_client_account", ondelete="RESTRICT"),
         CheckConstraint("case_id IS NULL OR client_id IS NOT NULL", name="ck_documents_case_requires_client"),
+        Index("ix_documents_fallback_age", "fallback_created_at"),
         Index("ix_documents_account_client", "account_id", "client_id"),
         Index("ix_documents_account_case", "account_id", "case_id"),
         CheckConstraint("source_type IN ('regular', 'template', 'blank_case')", name="ck_documents_source_type"),
