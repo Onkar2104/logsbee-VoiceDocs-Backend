@@ -136,7 +136,27 @@ def backup_pending_files(
     db: Session = Depends(get_db),
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
-    """Resume all pending owner documents and audio when automatic backup is enabled."""
+    """Resume backups without overlapping another bulk backup or expiration job."""
+    from app.db.session import engine
+    from sqlalchemy import text
+    from app.api.routes.internal_jobs import LOCKS
+    with engine.connect() as lock:
+        key = LOCKS["backup"]
+        acquired = lock.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar()
+        if not acquired:
+            raise HTTPException(409, "A backup or retention job is already running. Retry shortly.")
+        try:
+            return _backup_pending_files(db, user, manual)
+        finally:
+            try:
+                lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                lock.commit()
+            except Exception:
+                lock.invalidate()
+                raise
+
+
+def _backup_pending_files(db, user, manual):
     user_uuid = GoogleDriveService._user_id(user.id)
     preferences = db.query(UserSettings).filter(UserSettings.user_id == user_uuid).first()
     if not manual and preferences is not None and not preferences.automatic_backup_enabled:
@@ -149,12 +169,14 @@ def backup_pending_files(
     pending_documents = db.query(Document).filter(
         Document.owner_user_id == user_uuid,
         Document.is_deleted.is_(False),
+        Document.content_expired_at.is_(None),
         Document.backup_status != "backed_up",
     ).order_by(Document.created_at.asc()).limit(25).all()
     from app.models.google_drive import AudioRecording
     pending_audio = db.query(AudioRecording).filter(
         AudioRecording.user_id == user_uuid,
         AudioRecording.is_deleted.is_(False),
+        AudioRecording.content_expired_at.is_(None),
         AudioRecording.backup_status != "backed_up",
     ).order_by(AudioRecording.created_at.asc()).limit(25).all()
 
@@ -164,6 +186,7 @@ def backup_pending_files(
             outcome = DocumentService.backup(db, document.id, user)
             results.append({"id": str(document.id), "type": "document", "status": "backed_up", "progress": 100, "details": outcome})
         except HTTPException as exc:
+            db.rollback()
             results.append({"id": str(document.id), "type": "document", "status": "failed", "progress": 0, "error": exc.detail})
 
     for recording in pending_audio:
