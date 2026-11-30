@@ -138,11 +138,16 @@ class CaseTemplateCompletion:
                     db.add(saved)
                     db.flush()
                     preserved_version_id = saved.id
+                was_external = doc.fallback_created_at is None
                 doc.canonical_content_sha256 = None
-                if doc.fallback_created_at is None:
+                if was_external:
                     doc.fallback_created_at = datetime.now(timezone.utc)
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
+                if was_external:
+                    from sqlalchemy.orm.attributes import flag_modified
+                    flag_modified(doc, "content")
+                    flag_modified(doc, "template_values_snapshot")
                 doc.backup_status = "not_backed_up"
                 doc.updated_by = ClientService.require_permission(user, "cases.update")[1]
             elif finalize and state["refresh_required"]:
