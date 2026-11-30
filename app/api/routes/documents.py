@@ -204,6 +204,11 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         additional_legal_details=clean_legal_draft_details,
         template_improvement=template_improvement,
     )
+    formatting_fallback = template_improvement and structured.pop("formatting_fallback", False)
+    if formatting_fallback:
+        # Keep the existing sanitized layout, including embedded images.
+        html, _ = sanitize_editor_html(original_source)
+        raise HTTPException(503, "AI improvement is temporarily unavailable or could not preserve the template wording. Your original document is unchanged. Please retry later.")
     if images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
