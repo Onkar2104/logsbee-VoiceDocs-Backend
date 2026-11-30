@@ -268,6 +268,8 @@ class DocumentService:
     @staticmethod
     def _backup_canonical_content(db: Session, document: Document) -> bool:
         from app.services.drive_content_storage import DriveContentStorage
+        if document.content_expired_at is not None:
+            return False
         document_id = document.id
         snapshot = document.content
         try:
@@ -278,7 +280,7 @@ class DocumentService:
         except HTTPException:
             return False
         document = db.query(Document).filter(Document.id == document_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
-        if document is None or document.content != snapshot:
+        if document is None or document.content_expired_at is not None or document.content != snapshot:
             db.rollback()
             return False
         document.canonical_drive_file_id = remote["file_id"]
@@ -288,6 +290,8 @@ class DocumentService:
 
     @classmethod
     def _with_content(cls, db: Session, document: Document) -> Document:
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content expired after 15 days without backup.")
         # Database content is canonical. Fetch from Drive only for legacy records
         # created before database fallback storage was introduced.
         if not document.content and document.canonical_drive_file_id and document.canonical_content_sha256:
@@ -300,7 +304,7 @@ class DocumentService:
             if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
                 raise HTTPException(502, "Invalid canonical document content.")
             set_committed_value(document, "content", payload["content"])
-        elif not document.content and document.drive_file_id:
+        elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id:
             try:
                 document.content = GoogleDriveService.download_document(
                     db, str(document.owner_user_id), document.drive_file_id
@@ -322,6 +326,8 @@ class DocumentService:
         document = cls._get_visible_document(db, document_id, user)
         if not cls._can_manage(document, user):
             raise HTTPException(status_code=403, detail="Only the owner or Account Admin can back up this document.")
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content has expired.")
         if document.backup_status != "backed_up":
             # Hydrate legacy Drive-only records before attempting an update.
             original_content = cls._with_content(db, document).content
@@ -393,6 +399,8 @@ class DocumentService:
             share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
             if share is None or share.edit_request_status != "approved":
                 raise HTTPException(status_code=403, detail="Edit access has not been approved.")
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content has expired.")
         changes = data.model_dump(exclude_unset=True)
         metadata_fields = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
         if document.source_type == "template" and any(key in changes and changes[key] != getattr(document, key) for key in metadata_fields):
