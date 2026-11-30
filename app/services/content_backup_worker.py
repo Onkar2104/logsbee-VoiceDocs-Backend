@@ -46,6 +46,9 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
             getattr(current, name) != value for name, value in snapshot.items()):
         db.rollback()
         return False
+    if model is Document and current.owner_user_id != owner_id:
+        db.rollback()
+        return False
     if model is LegalTemplateVersion:
         if current.storage_owner_user_id not in (None, owner_id):
             db.rollback()
@@ -99,7 +102,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         Document.content_expired_at.is_(None),
         or_(Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None)),
     ).order_by(Document.created_at, Document.id).limit(limit)).all()
-    jobs.extend((Document, rid, owner, ("content",)) for rid, owner in documents)
+    jobs.extend((Document, rid, owner, ("content", "template_values_snapshot")) for rid, owner in documents)
     versions = db.execute(select(DocumentFormatVersion.id, Document.owner_user_id).join(
         Document, Document.id == DocumentFormatVersion.document_id).where(
         Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
