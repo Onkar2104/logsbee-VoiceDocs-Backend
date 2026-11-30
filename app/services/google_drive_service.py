@@ -234,6 +234,7 @@ class GoogleDriveService:
         duration: float | None = None, language: str | None = None,
         transcript: str | None = None, document_id: uuid.UUID | None = None,
         recording_id: uuid.UUID | None = None,
+        *, preserve_fallback: bool = False,
     ) -> dict | None:
         if recording_id is not None:
             existing = db.scalar(select(AudioRecording).where(
@@ -270,6 +271,11 @@ class GoogleDriveService:
         if (not remote.get("id") or str(remote.get("size")) != str(len(audio))
                 or remote.get("md5Checksum") != hashlib.md5(audio).hexdigest()):
             raise HTTPException(status_code=502, detail="Google Drive audio upload could not be verified.")
+        if preserve_fallback:
+            readback = GoogleDriveService._drive_request(
+                "GET", f"{DRIVE_API}/files/{remote['id']}", token, params={"alt": "media"}).content
+            if readback != audio:
+                raise HTTPException(502, "Audio migration verification failed.")
         item = None
         if recording_id is not None:
             item = db.scalar(select(AudioRecording).where(
@@ -291,14 +297,19 @@ class GoogleDriveService:
             )
             db.add(item)
         item.drive_file_id = remote["id"]
-        item.file_data = None
-        item.fallback_created_at = None
+        if not preserve_fallback:
+            item.file_data = None
+            item.fallback_created_at = None
+        elif recording_id is None:
+            item.file_data = audio
+            item.fallback_created_at = datetime.now(timezone.utc)
         item.backup_status = "backed_up"
         item.last_backup_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(item)
         from app.services.audio_transcript_storage import backup_transcript_best_effort
-        transcript_backup_status = backup_transcript_best_effort(db, user_id, item.id)
+        transcript_backup_status = (None if preserve_fallback else
+            backup_transcript_best_effort(db, user_id, item.id))
         return {"id": str(item.id), "file_name": item.file_name,
                 "drive_file_id": item.drive_file_id, "backup_status": item.backup_status,
                 "transcript_backup_status": transcript_backup_status}
@@ -434,7 +445,7 @@ class GoogleDriveService:
         }
 
     @staticmethod
-    def backup_recording(db: Session, user_id: str, recording_id: uuid.UUID) -> dict:
+    def backup_recording(db: Session, user_id: str, recording_id: uuid.UUID, *, preserve_fallback: bool = False) -> dict:
         item = db.scalar(select(AudioRecording).where(
             AudioRecording.id == recording_id,
             AudioRecording.user_id == GoogleDriveService._user_id(user_id),
@@ -468,11 +479,12 @@ class GoogleDriveService:
                         or current.drive_file_id != file_id or current.file_data != snapshot):
                     db.rollback()
                     raise HTTPException(409, "Recording changed during verification.")
-                current.file_data = None
-                current.fallback_created_at = None
+                if not preserve_fallback:
+                    current.file_data = None
+                    current.fallback_created_at = None
                 db.commit()
             from app.services.audio_transcript_storage import backup_transcript_best_effort
-            status = backup_transcript_best_effort(db, user_id, recording_id)
+            status = None if preserve_fallback else backup_transcript_best_effort(db, user_id, recording_id)
             return {"backup_status": "backed_up", "transcript_backup_status": status,
                     "message": "Recording is already backed up."}
         if item.file_data is None:
@@ -482,6 +494,7 @@ class GoogleDriveService:
             mime_type=item.mime_type, duration=item.duration_seconds,
             language=item.language, transcript=item.transcript,
             document_id=item.document_id, recording_id=item.id,
+            preserve_fallback=preserve_fallback,
         )
         if not saved:
             raise HTTPException(status_code=409, detail="Connect Google Drive to back up this recording.")
