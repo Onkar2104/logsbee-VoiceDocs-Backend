@@ -16,7 +16,7 @@ from app.services.template_content_storage import TemplateContentStorage
 log = logging.getLogger(__name__)
 
 
-def stage(db, model, row_id, owner_id, fields):
+def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     row = db.get(model, row_id)
     if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
         return False
@@ -30,10 +30,16 @@ def stage(db, model, row_id, owner_id, fields):
         encoded = json.dumps({"schema_version": 1, **snapshot}, ensure_ascii=False,
                              allow_nan=False, separators=(",", ":")).encode("utf-8")
         if sha256(encoded).hexdigest() == row.canonical_content_sha256:
-            return True
+            if not verify_readback:
+                return True
+            return DriveContentStorage.download(db, owner_id, row.canonical_drive_file_id,
+                row.canonical_content_sha256) == {"schema_version": 1, **snapshot}
     fallback_age = row.fallback_created_at
     db.commit()
     remote = DriveContentStorage.upload(db, owner_id, row_id, {"schema_version": 1, **snapshot})
+    if verify_readback and DriveContentStorage.download(db, owner_id, remote["file_id"], remote["sha256"]) != {"schema_version": 1, **snapshot}:
+        db.rollback()
+        return False
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
     if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or any(
