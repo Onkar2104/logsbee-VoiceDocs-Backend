@@ -17,12 +17,34 @@ class DriveContentStorage:
         token = GoogleDriveService._access_token(db, connection)
         folder_id = folder_id or GoogleDriveService._documents_folder(db, connection, token)
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        def escape_query(value):
+            return str(value).replace("\\", "\\\\").replace("'", "\\'")
+        query = (
+            f"'{escape_query(folder_id)}' in parents and trashed = false "
+            f"and appProperties has {{ key='resource_id' and value='{escape_query(resource_id)}' }} "
+            f"and appProperties has {{ key='sha256' and value='{digest}' }}"
+        )
+        page_token = None
+        while True:
+            params = {"q": query, "fields": "nextPageToken,files(id,size,md5Checksum)", "pageSize": 100}
+            if page_token:
+                params["pageToken"] = page_token
+            page = GoogleDriveService._drive_request("GET", f"{DRIVE_API}/files", token, params=params).json()
+            for candidate in page.get("files", []):
+                if (candidate.get("id") and str(candidate.get("size")) == str(len(data))
+                        and candidate.get("md5Checksum") == hashlib.md5(data).hexdigest()):
+                    return {"file_id": candidate["id"], "sha256": digest, "size": len(data)}
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                break
         boundary = "voicedocs_" + secrets.token_hex(16)
         marker = boundary.encode("ascii")
         metadata = json.dumps({
             "name": f"{resource_id}.json",
             "parents": [folder_id],
             "mimeType": "application/json",
+            "appProperties": {"resource_id": str(resource_id), "sha256": digest},
         }).encode("utf-8")
         body = (
             b"--" + marker + b"\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
