@@ -86,4 +86,6 @@ def run_verified_cleanup(db, *, dry_run=True, limit=25):
                 db.rollback()
                 results["failed"] += 1
                 log.warning("Verified cleanup skipped: model=%s error=%s", model.__name__, type(exc).__name__)
+    from app.services.verified_template_cleanup import run_template_cleanup
+    results["templates"] = run_template_cleanup(db, dry_run=dry_run, limit=limit)
     return results
