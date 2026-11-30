@@ -46,6 +46,9 @@ def run_job(job: str, authorization: str = Header(default="")):
                 from app.services.content_backup_worker import run_backup
                 with SessionLocal() as db:
                     result = run_backup(db)
+                    if settings.verified_content_cleanup_enabled:
+                        from app.services.verified_content_cleanup import run_verified_cleanup
+                        result['verified_cleanup'] = run_verified_cleanup(db, dry_run=False)
             else:
                 from app.services.reminder_worker import run_once
                 run_once()
