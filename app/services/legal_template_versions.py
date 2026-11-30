@@ -81,6 +81,8 @@ class LegalTemplateVersions:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        if version.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if (version.review_status != "draft" or version.activated_at is not None
                 or version.published_at is not None):
             raise HTTPException(409, "Only draft versions can be edited.")
