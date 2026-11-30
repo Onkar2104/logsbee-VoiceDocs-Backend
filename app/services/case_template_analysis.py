@@ -14,6 +14,7 @@ from app.services.case_template_selection import CaseTemplateSelectionService
 from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
 from sqlalchemy import select
 
 
@@ -28,7 +29,9 @@ class CaseTemplateAnalysis:
             db, user, data, lock=lock, allow_pending_analysis=True)
         if selected is None:
             raise HTTPException(422, "Template selection is required.")
-        return selected["template"], selected["version"]
+        template, version = selected["template"], selected["version"]
+        TemplateContentStorage.hydrate(db, template, version)
+        return template, version
 
     @staticmethod
     def _load_supporting(db, user, case_id, template_id, version_id, *, lock=False):
@@ -59,6 +62,7 @@ class CaseTemplateAnalysis:
         version = db.scalar(query)
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        TemplateContentStorage.hydrate(db, template, version)
         validate_placeholders(version.content_html, version.field_schema)
         return template, version
 
