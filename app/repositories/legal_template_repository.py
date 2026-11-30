@@ -16,18 +16,18 @@ class LegalTemplateRepository:
 
     @classmethod
     def usable_version_predicate(cls, scope):
-        return or_(cls.approved_version_predicate(),
+        return and_(LegalTemplateVersion.content_expired_at.is_(None), or_(cls.approved_version_predicate(),
                    and_(scope == "custom",
                         LegalTemplateVersion.activated_at.is_not(None),
-                        LegalTemplateVersion.original_content_html.is_not(None)))
+                        LegalTemplateVersion.original_content_html.is_not(None))))
 
     @staticmethod
     def is_usable_version(template, version):
-        return bool(
+        return bool(version.content_expired_at is None and (
             (version.review_status == "approved" and version.reviewed_by
              and version.reviewed_at and version.published_at)
             or (template.template_scope == "custom" and version.activated_at
-                and version.original_content_html is not None))
+                and version.original_content_html is not None)))
 
     @staticmethod
     def require_analysis_ready(template, version):
