@@ -36,6 +36,10 @@ class GoogleOAuthState(Base):
 
 class AudioRecording(Base):
     __tablename__ = "audio_recordings"
+    __table_args__ = (
+        Index("ix_audio_recordings_fallback_age", "fallback_created_at"),
+        Index("ix_audio_transcript_fallback", "transcript_fallback_created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
