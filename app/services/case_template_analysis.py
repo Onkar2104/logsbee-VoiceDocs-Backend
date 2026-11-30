@@ -156,6 +156,7 @@ class CaseTemplateAnalysis:
                         or cls._snapshot(version) != snapshot):
                     raise HTTPException(409, "Template changed during preparation.")
                 if not cls._cached(version, digest):
+                    version.canonical_content_sha256 = None
                     version.content_html = result["content_html"]
                     version.field_schema = result["field_schema"]
                     version.analysis_content_hash = digest
