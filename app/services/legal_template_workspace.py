@@ -49,9 +49,11 @@ class LegalTemplateWorkspace:
                 LegalTemplateVersion.language_code == language))
             version = LegalTemplateVersion(
                 id=uuid4(), template_id=template.id, language_code=language,
-                version_number=(latest or 0) + 1, review_status="draft")
+                version_number=(latest or 0) + 1, review_status="draft",
+                storage_owner_user_id=template.created_by)
             db.add(version)
 
+        version.canonical_content_sha256 = None
         version.original_content_html = original_content_html
         version.formatted_content_html = formatted_content_html
         version.active_content_variant = active_content_variant
