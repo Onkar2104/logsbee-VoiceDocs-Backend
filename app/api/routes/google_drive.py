@@ -75,13 +75,14 @@ def disconnect_google_drive(
 
 @router.post("/google-drive/backup-pending")
 def backup_pending_files(
+    manual: bool = Query(default=False),
     db: Session = Depends(get_db),
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
     """Resume all pending owner documents and audio when automatic backup is enabled."""
     user_uuid = GoogleDriveService._user_id(user.id)
     preferences = db.query(UserSettings).filter(UserSettings.user_id == user_uuid).first()
-    if preferences is not None and not preferences.automatic_backup_enabled:
+    if not manual and preferences is not None and not preferences.automatic_backup_enabled:
         raise HTTPException(status_code=409, detail="Automatic backup is disabled in your settings.")
 
     connection = GoogleDriveService.connection(db, user.id)
@@ -92,13 +93,13 @@ def backup_pending_files(
         Document.owner_user_id == user_uuid,
         Document.is_deleted.is_(False),
         Document.backup_status != "backed_up",
-    ).order_by(Document.created_at.asc()).all()
+    ).order_by(Document.created_at.asc()).limit(25).all()
     from app.models.google_drive import AudioRecording
     pending_audio = db.query(AudioRecording).filter(
         AudioRecording.user_id == user_uuid,
         AudioRecording.is_deleted.is_(False),
         AudioRecording.backup_status != "backed_up",
-    ).order_by(AudioRecording.created_at.asc()).all()
+    ).order_by(AudioRecording.created_at.asc()).limit(25).all()
 
     results = []
     for document in pending_documents:
@@ -115,7 +116,10 @@ def backup_pending_files(
         except HTTPException as exc:
             results.append({"id": str(recording.id), "type": "audio", "status": "failed", "progress": 0, "error": exc.detail})
 
+    from app.services.content_backup_worker import run_backup
+    canonical = run_backup(db, owner_id=user_uuid, automatic=not manual)
     return {
+        "canonical": canonical,
         "total": len(results),
         "backed_up": sum(1 for item in results if item["status"] == "backed_up"),
         "failed": sum(1 for item in results if item["status"] == "failed"),
