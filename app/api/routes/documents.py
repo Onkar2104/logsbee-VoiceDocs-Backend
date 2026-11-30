@@ -56,27 +56,13 @@ def _lock_document_for_version_write(db: Session, document):
 
 
 def _stage_version_content(db, document, version):
-    from app.services.drive_content_storage import DriveContentStorage
-    if version.content_expired_at is not None:
-        return False
-    version_id = version.id
-    payload = {"schema_version": 1, "content_json": version.content_json, "content_html": version.content_html}
+    from app.services.content_backup_worker import stage
     try:
-        remote = DriveContentStorage.upload(db, document.owner_user_id, version_id, payload)
+        return stage(db, DocumentFormatVersion, version.id, document.owner_user_id,
+                     ("content_json", "content_html"), verify_readback=True)
     except HTTPException:
         db.rollback()
         return False
-    current = db.query(DocumentFormatVersion).filter(
-        DocumentFormatVersion.id == version_id,
-        DocumentFormatVersion.is_deleted.is_(False),
-    ).populate_existing().with_for_update().one_or_none()
-    if current is None or current.content_expired_at is not None or current.content_json != payload["content_json"] or current.content_html != payload["content_html"]:
-        db.rollback()
-        return False
-    current.canonical_drive_file_id = remote["file_id"]
-    current.canonical_content_sha256 = remote["sha256"]
-    db.commit()
-    return True
 
 
 @router.post("/{document_id}/export/docx")
