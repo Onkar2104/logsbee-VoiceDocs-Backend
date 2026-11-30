@@ -441,11 +441,21 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
     ).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    content_json, content_html = version.content_json, version.content_html
+    if not content_json and not content_html and version.canonical_drive_file_id and version.canonical_content_sha256:
+        from app.services.drive_content_storage import DriveContentStorage
+        payload = DriveContentStorage.download(
+            db, document.owner_user_id, version.canonical_drive_file_id,
+            version.canonical_content_sha256,
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("content_json"), dict) or not isinstance(payload.get("content_html"), str):
+            raise HTTPException(502, "Invalid canonical formatted content.")
+        content_json, content_html = payload["content_json"], payload["content_html"]
     return {
         "id": version.id,
         "version_number": version.version_number,
-        "content_json": version.content_json,
-        "content_html": version.content_html,
+        "content_json": content_json,
+        "content_html": content_html,
         "legal_metadata": version.legal_metadata,
         "backup_status": version.backup_status,
         "created_at": version.created_at,
