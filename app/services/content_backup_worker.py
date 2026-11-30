@@ -62,8 +62,14 @@ def backup_custom_template_after_commit(db, version_id):
         owner_id = version.storage_owner_user_id or template.created_by
         if not owner_id or not GoogleDriveService.connection(db, str(owner_id)):
             return False
-        return stage(db, LegalTemplateVersion, version_id, owner_id,
-                     TemplateContentStorage.FIELDS)
+        backed_up = stage(db, LegalTemplateVersion, version_id, owner_id,
+                          TemplateContentStorage.FIELDS)
+        if backed_up:
+            from app.core.config import settings
+            if settings.verified_content_cleanup_enabled:
+                from app.services.verified_template_cleanup import clear_verified_template
+                clear_verified_template(db, version_id, dry_run=False)
+        return backed_up
     except Exception as exc:
         db.rollback()
         log.warning("Immediate template backup deferred: error=%s", type(exc).__name__)
