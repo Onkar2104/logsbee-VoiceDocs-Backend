@@ -188,14 +188,22 @@ class GoogleDriveService:
             GoogleDriveConnection.user_id == user_id
         ))
         refresh_token = tokens.get("refresh_token")
-        if not refresh_token and existing:
-            refresh_token = GoogleDriveService._fernet().decrypt(
-                existing.encrypted_refresh_token.encode()
-            ).decode()
         if not refresh_token:
+            # Never report a successful reconnect by silently reusing a revoked token.
             raise HTTPException(status_code=400, detail="Google did not return a refresh token. Reconnect and approve access.")
-
-        folder_id = GoogleDriveService._create_folder(access_token)
+        # Verify the newly issued refresh token before replacing the stored connection.
+        refreshed = GoogleDriveService._request_token({
+            "client_id": settings.google_client_id,
+            "client_secret": settings.google_client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        })
+        if not refreshed.get("access_token"):
+            raise HTTPException(status_code=502, detail="Google did not return an access token.")
+        if existing and existing.google_email.casefold() != email.casefold():
+            raise HTTPException(status_code=409, detail="Reconnect the original Google account to retain access to existing files.")
+        folder_id = (existing.recordings_folder_id if existing and existing.recordings_folder_id
+                     else GoogleDriveService._create_folder(access_token))
         encrypted = GoogleDriveService._fernet().encrypt(refresh_token.encode()).decode()
         if existing:
             existing.google_email = email
