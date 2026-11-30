@@ -187,4 +187,6 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
             counts["transcripts_failed"] += 1
             counts["failed"] += 1
             log.warning("Transcript backup failed: %s", type(exc).__name__)
+    from app.services.docx_backup_recovery import run_docx_recovery
+    counts["docx_recovery"] = run_docx_recovery(db, owner_id=owner_id, automatic=automatic, limit=limit)
     return counts
