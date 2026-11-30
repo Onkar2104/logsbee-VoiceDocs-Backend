@@ -47,7 +47,7 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
     connected = set(db.scalars(select(GoogleDriveConnection.user_id)).all())
     report = {"mode": "apply" if apply else "dry-run", "database_copies_preserved": True,
               "categories": {}, "limitations": [
-                  "Case template field-value snapshots are not migrated by this command.",
+                  "Legacy already-cleared documents with retained snapshots require separate recovery.",
                   "Unmatched system template versions require separate repository export.",
                   "Deleted, expired and already-cleared resources are excluded.",
                   "Legacy DOCX backup status is not changed by canonical staging."
@@ -91,7 +91,7 @@ def migrate(db, *, apply=False, owner_id=None, batch_size=25):
                         ok = backup_transcript(db, storage_owner, resource_id, clear=False) == "backed_up"
                     else:
                         model, fields = {
-                            "documents": (Document, ("content",)),
+                            "documents": (Document, ("content", "template_values_snapshot")),
                             "formatted_versions": (DocumentFormatVersion, ("content_json", "content_html")),
                             "custom_templates": (LegalTemplateVersion, TemplateContentStorage.FIELDS),
                         }[kind]
