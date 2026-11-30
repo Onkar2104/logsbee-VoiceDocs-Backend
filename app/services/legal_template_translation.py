@@ -14,6 +14,7 @@ from app.services.legal_template_languages import normalize_language, build_tran
 from app.services.legal_template_placeholders import validate_placeholders
 from app.services.legal_template_publication import LegalTemplatePublication
 from app.services.legal_template_seed import collect_drafts
+from app.services.template_content_storage import TemplateContentStorage
 
 
 class LegalTemplateTranslation:
@@ -82,6 +83,7 @@ class LegalTemplateTranslation:
             raise HTTPException(409, "A version already exists in this language.")
         # Restrict outbound data to exact version-controlled seed content.
         # Custom templates or manually modified system text may contain personal data.
+        TemplateContentStorage.hydrate(db, template, source)
         drafts = collect_drafts()
         if not any(d["template_key"] == template.template_key
                    and d["language_code"] == source.language_code
