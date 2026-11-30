@@ -67,6 +67,8 @@ class TemplateContentStorage:
     @classmethod
     def resolve(cls, db, template, version):
         """Resolve only the storage provider permitted by the template scope."""
+        if version.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if template.template_scope == "system" and version.repository_content_path:
             return cls.repository_content(
                 version.repository_content_path, version.canonical_content_sha256)
