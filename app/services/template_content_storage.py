@@ -94,3 +94,26 @@ class TemplateContentStorage:
             for field, value in cls.resolve(db, template, version).items():
                 set_committed_value(version, field, value)
         return version
+
+    @classmethod
+    def reopen_for_write(cls, db, template, version):
+        """Recreate a complete fallback before changing an externally stored version.
+
+        Caller must hold the template and version row locks and commit the edit
+        before attempting the next Drive upload.
+        """
+        from app.models.client import utc_now
+        from sqlalchemy.orm.attributes import flag_modified
+
+        payload = cls.resolve(db, template, version)
+        was_external = version.fallback_created_at is None
+        for field, value in payload.items():
+            setattr(version, field, value)
+            if was_external:
+                # Read hydration may already have assigned the same value to the
+                # ORM committed state. Force the full payload into the UPDATE.
+                flag_modified(version, field)
+        if was_external:
+            version.fallback_created_at = utc_now()
+        version.canonical_content_sha256 = None
+        return version
