@@ -11,6 +11,7 @@ from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_activation import LegalTemplateActivation
 from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
 
 
 class WorkspaceAnalysis:
@@ -29,6 +30,7 @@ class WorkspaceAnalysis:
                 or version.published_at is not None or version.review_status != "draft"
                 or version.original_content_html is None):
             raise HTTPException(409, "Template workspace draft is not editable.")
+        TemplateContentStorage.hydrate(db, template, version)
         return version
 
     @staticmethod
