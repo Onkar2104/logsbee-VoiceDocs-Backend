@@ -507,7 +507,8 @@ class DocumentService:
         recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).all()
         targets = [(row, field) for row in [document, *versions]
                    for field in ("drive_file_id", "canonical_drive_file_id")]
-        targets.extend((recording, "drive_file_id") for recording in recordings)
+        targets.extend((recording, field) for recording in recordings
+                       for field in ("drive_file_id", "transcript_drive_file_id"))
         for row, field in targets:
             file_id = getattr(row, field)
             if not file_id:
@@ -518,9 +519,11 @@ class DocumentService:
                 setattr(row, field, None)
                 if field == "canonical_drive_file_id":
                     row.canonical_content_sha256 = None
+                elif field == "transcript_drive_file_id":
+                    row.transcript_sha256 = None
                 elif hasattr(row, "drive_web_view_link"):
                     row.drive_web_view_link = None
-                if hasattr(row, "backup_status"):
+                if field != "transcript_drive_file_id" and hasattr(row, "backup_status"):
                     row.backup_status = "not_backed_up"
             except HTTPException:
                 failures.append(file_id)
@@ -625,6 +628,7 @@ class DocumentService:
                 DocumentFormatVersion.document_id == document.id,
                 DocumentFormatVersion.is_deleted.is_(False),
                 DocumentFormatVersion.id != version.id,
+                DocumentFormatVersion.content_expired_at.is_(None),
             ).order_by(DocumentFormatVersion.version_number.desc()).first()
             document.active_format_version_id = replacement.id if replacement else None
         db.commit()
@@ -735,11 +739,11 @@ class DocumentService:
             AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
         ).all()
         for audio in audio_items:
-            if audio.drive_file_id:
-                try:
-                    GoogleDriveService.delete_drive_file(db, str(audio.user_id), audio.drive_file_id)
-                except HTTPException:
-                    continue
+            try:
+                for file_id in set(filter(None, (audio.drive_file_id, audio.transcript_drive_file_id))):
+                    GoogleDriveService.delete_drive_file(db, str(audio.user_id), file_id)
+            except HTTPException:
+                continue
             db.delete(audio)
             db.commit()
             deleted_audio += 1
