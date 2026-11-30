@@ -9,7 +9,7 @@ from app.services.drive_content_storage import DriveContentStorage
 
 log = logging.getLogger(__name__)
 
-FIELDS = {Document: ("content",), DocumentFormatVersion: ("content_json", "content_html")}
+FIELDS = {Document: ("content", "template_values_snapshot"), DocumentFormatVersion: ("content_json", "content_html")}
 
 
 def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
@@ -31,7 +31,13 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
     file_id, digest, age = row.canonical_drive_file_id, row.canonical_content_sha256, row.fallback_created_at
     # Remote helpers may commit; verify before acquiring the final database locks.
     payload = DriveContentStorage.download(db, owner_id, file_id, digest)
+    # Legacy regular documents may have a content-only payload; a case snapshot
+    # must never be cleared unless the external payload includes that exact value.
+    if (model is Document and snapshot["template_values_snapshot"] is None
+            and payload == {"schema_version": 1, "content": snapshot["content"]}):
+        payload = {**payload, "template_values_snapshot": None}
     if payload != snapshot:
+        db.rollback()
         return False
     parent = db.scalar(select(Document).where(Document.id == parent_id)
                        .with_for_update().execution_options(populate_existing=True))
@@ -54,6 +60,7 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
         return True
     if model is Document:
         current.content = ""
+        current.template_values_snapshot = None
     else:
         current.content_json = {}
         current.content_html = ""
