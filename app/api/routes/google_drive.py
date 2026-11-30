@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -15,6 +15,9 @@ from app.services.document_service import DocumentService
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.google_drive_service import GoogleDriveService
 from app.services.audio_transcript_storage import read_transcript, transcript_status
+from app.services.content_retention_notices import active_notices, generate_retention_notices
+from app.models.google_drive import ContentRetentionNotice
+from sqlalchemy import select, func, update
 
 router = APIRouter(tags=["Google Drive"])
 
@@ -49,6 +52,58 @@ def google_drive_callback(
         return RedirectResponse(f"{base_url}/drive?google_drive=connected&email={quote(email)}")
     except Exception:
         return RedirectResponse(f"{base_url}/?google_drive=error")
+
+
+@router.get("/google-drive/retention-notices")
+def list_retention_notices(
+    page: int = Query(1, ge=1, le=100000),
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    owner_id = GoogleDriveService._user_id(user.id)
+    query = active_notices(db, owner_id)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    unread = db.scalar(select(func.count()).select_from(
+        query.where(ContentRetentionNotice.read_at.is_(None)).subquery()))
+    rows = db.scalars(query.order_by(ContentRetentionNotice.created_at.desc(),
+        ContentRetentionNotice.id.desc()).offset((page - 1) * 10).limit(10)).all()
+    return {"items": [{"id": row.id, "resource_type": row.resource_type,
+        "resource_id": row.resource_id, "threshold": row.threshold,
+        "expires_at": row.fallback_started_at + timedelta(days=15),
+        "created_at": row.created_at, "read_at": row.read_at} for row in rows],
+        "unread": unread, "pagination": {"page": page, "page_size": 10,
+            "total_records": total, "has_next": page * 10 < total, "has_previous": page > 1}}
+
+
+@router.post("/google-drive/retention-notices/refresh")
+def refresh_retention_notices(db: Session = Depends(get_db),
+                             user: LogsbeeUserContext = Depends(get_current_user)):
+    return generate_retention_notices(db, owner_id=GoogleDriveService._user_id(user.id))
+
+
+@router.patch("/google-drive/retention-notices/read-all")
+def read_all_retention_notices(db: Session = Depends(get_db),
+                              user: LogsbeeUserContext = Depends(get_current_user)):
+    owner_id = GoogleDriveService._user_id(user.id)
+    result = db.execute(update(ContentRetentionNotice).where(
+        ContentRetentionNotice.user_id == owner_id, ContentRetentionNotice.read_at.is_(None)
+    ).values(read_at=datetime.now(timezone.utc)))
+    db.commit()
+    return {"updated": result.rowcount}
+
+
+@router.patch("/google-drive/retention-notices/{notice_id}/read")
+def read_retention_notice(notice_id: uuid.UUID, db: Session = Depends(get_db),
+                          user: LogsbeeUserContext = Depends(get_current_user)):
+    owner_id = GoogleDriveService._user_id(user.id)
+    row = db.scalar(select(ContentRetentionNotice).where(
+        ContentRetentionNotice.id == notice_id, ContentRetentionNotice.user_id == owner_id))
+    if row is None:
+        raise HTTPException(404, "Notification not found.")
+    if row.read_at is None:
+        row.read_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"id": notice_id, "read": True}
 
 
 @router.get("/google-drive/status")
