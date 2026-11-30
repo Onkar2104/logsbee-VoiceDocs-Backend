@@ -33,7 +33,9 @@ router = APIRouter(prefix="/templates", tags=["Legal Templates"])
 
 
 def version_response(db, template, version):
-    response = TemplateVersionResponse.model_validate(version)
+    from app.services.content_storage_status import storage_fields
+    response = TemplateVersionResponse.model_validate(version).model_copy(
+        update=storage_fields(version, system=template.template_scope == "system"))
     if version.content_expired_at is not None:
         return response
     return response.model_copy(update=TemplateContentStorage.resolve(db, template, version))
