@@ -291,6 +291,7 @@ class GoogleDriveService:
             db.add(item)
         item.drive_file_id = remote["id"]
         item.file_data = None
+        item.fallback_created_at = None
         item.backup_status = "backed_up"
         item.last_backup_at = datetime.now(timezone.utc)
         db.commit()
@@ -440,6 +441,32 @@ class GoogleDriveService:
         if item.content_expired_at is not None:
             raise HTTPException(410, "Recording content has expired.")
         if item.backup_status == "backed_up" and item.drive_file_id:
+            if item.file_data is not None:
+                # Older backups retained audio bytes. Verify the actual remote bytes
+                # before clearing the fallback, never trust the status alone.
+                snapshot = item.file_data
+                file_id = item.drive_file_id
+                connection = GoogleDriveService.connection(db, user_id)
+                if not connection:
+                    raise HTTPException(409, "Reconnect Google Drive to verify audio backup.")
+                token = GoogleDriveService._access_token(db, connection)
+                remote = GoogleDriveService._drive_request(
+                    "GET", f"{DRIVE_API}/files/{file_id}", token, params={"alt": "media"}
+                ).content
+                if remote != snapshot:
+                    raise HTTPException(502, "Existing audio backup does not match the database copy.")
+                current = db.scalar(select(AudioRecording).where(
+                    AudioRecording.id == recording_id,
+                    AudioRecording.user_id == GoogleDriveService._user_id(user_id),
+                    AudioRecording.is_deleted.is_(False),
+                ).with_for_update().execution_options(populate_existing=True))
+                if (current is None or current.content_expired_at is not None
+                        or current.drive_file_id != file_id or current.file_data != snapshot):
+                    db.rollback()
+                    raise HTTPException(409, "Recording changed during verification.")
+                current.file_data = None
+                current.fallback_created_at = None
+                db.commit()
             return {"backup_status": "backed_up", "message": "Recording is already backed up."}
         if item.file_data is None:
             raise HTTPException(status_code=409, detail="The database copy of this recording is unavailable.")
