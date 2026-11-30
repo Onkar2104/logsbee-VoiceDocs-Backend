@@ -274,15 +274,22 @@ class DocumentService:
             return False
         document_id = document.id
         snapshot = document.content
+        values_snapshot = document.template_values_snapshot
+        owner_id = document.owner_user_id
+        fallback_age = document.fallback_created_at
+        if fallback_age is None:
+            return bool(document.canonical_drive_file_id and document.canonical_content_sha256)
         try:
             remote = DriveContentStorage.upload(
                 db, document.owner_user_id, document_id,
-                {"schema_version": 1, "content": snapshot},
+                {"schema_version": 1, "content": snapshot, "template_values_snapshot": values_snapshot},
             )
         except HTTPException:
             return False
         document = db.query(Document).filter(Document.id == document_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
-        if document is None or document.content_expired_at is not None or document.content != snapshot:
+        if (document is None or document.content_expired_at is not None
+                or document.owner_user_id != owner_id or document.fallback_created_at != fallback_age
+                or document.content != snapshot or document.template_values_snapshot != values_snapshot):
             db.rollback()
             return False
         document.canonical_drive_file_id = remote["file_id"]
@@ -296,7 +303,7 @@ class DocumentService:
             raise HTTPException(410, "Document content expired after 15 days without backup.")
         # Database content is canonical. Fetch from Drive only for legacy records
         # created before database fallback storage was introduced.
-        if not document.content and document.canonical_drive_file_id and document.canonical_content_sha256 and document.fallback_created_at is None:
+        if document.canonical_drive_file_id and document.canonical_content_sha256 and document.fallback_created_at is None:
             from app.services.drive_content_storage import DriveContentStorage
             from sqlalchemy.orm.attributes import set_committed_value
             payload = DriveContentStorage.download(
@@ -306,6 +313,11 @@ class DocumentService:
             if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
                 raise HTTPException(502, "Invalid canonical document content.")
             set_committed_value(document, "content", payload["content"])
+            if "template_values_snapshot" in payload:
+                snapshot = payload["template_values_snapshot"]
+                if snapshot is not None and not isinstance(snapshot, str):
+                    raise HTTPException(502, "Invalid canonical document field snapshot.")
+                set_committed_value(document, "template_values_snapshot", snapshot)
         elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id and document.fallback_created_at is None:
             try:
                 document.content = GoogleDriveService.download_document(
@@ -423,8 +435,11 @@ class DocumentService:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         title = changes.get("title", document.title)
         content = changes.get("content")
+        was_external = document.fallback_created_at is None
+        if was_external or content is None:
+            cls._with_content(db, document)
         if content is None:
-            content = cls._with_content(db, document).content
+            content = document.content
         for key in metadata_fields.intersection(changes):
             setattr(document, key, changes[key])
         document.title = title
@@ -433,6 +448,10 @@ class DocumentService:
             if document.fallback_created_at is None:
                 document.fallback_created_at = datetime.now(timezone.utc)
         document.content = content
+        if was_external:
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(document, "content")
+            flag_modified(document, "template_values_snapshot")
         document.backup_status = "not_backed_up"
         document.updated_by = uuid.UUID(user.id)
         document.updated_at = datetime.now(timezone.utc)
