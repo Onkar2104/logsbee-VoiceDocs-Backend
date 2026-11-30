@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import select, or_
+from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import AudioRecording, GoogleDriveConnection
@@ -113,7 +114,16 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None),
     ).order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
-    counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio)}
+    transcript_query = select(AudioRecording.id, AudioRecording.user_id).where(
+        AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
+        AudioRecording.transcript_expired_at.is_(None), AudioRecording.transcript.is_not(None))
+    if not settings.verified_content_cleanup_enabled:
+        transcript_query = transcript_query.where(or_(AudioRecording.transcript_sha256.is_(None),
+                                                      AudioRecording.transcript_drive_file_id.is_(None)))
+    transcripts = db.execute(transcript_query.order_by(
+        AudioRecording.transcript_fallback_created_at, AudioRecording.id).limit(limit)).all()
+    counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio) + len(transcripts),
+              "transcripts_backed_up": 0, "transcripts_failed": 0}
     for model, rid, owner, fields in jobs:
         try:
             counts["backed_up" if stage(db, model, rid, owner, fields) else "failed"] += 1
@@ -129,4 +139,17 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
             db.rollback()
             counts["failed"] += 1
             log.warning("Audio backup failed: %s", type(exc).__name__)
+    from app.services.audio_transcript_storage import backup_transcript
+    for rid, owner in transcripts:
+        try:
+            status = backup_transcript(db, owner, rid)
+            if status != "backed_up":
+                raise RuntimeError("Transcript backup incomplete.")
+            counts["transcripts_backed_up"] += 1
+            counts["backed_up"] += 1
+        except Exception as exc:
+            db.rollback()
+            counts["transcripts_failed"] += 1
+            counts["failed"] += 1
+            log.warning("Transcript backup failed: %s", type(exc).__name__)
     return counts
