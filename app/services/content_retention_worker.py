@@ -1,4 +1,4 @@
-"""Read-only retention inventory pending destructive cleanup rollout."""
+"""Retention inventory and bounded expiration of unbacked content."""
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, func, or_
@@ -42,6 +42,64 @@ def retention_inventory(db, *, now=None):
     return {"dry_run": True, "retention_days": days, "categories": result}
 
 
+def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
+    """Expire only explicitly unbacked resources. Never delete Drive files or rows."""
+    if settings.content_retention_days != 15:
+        raise ValueError("Content retention must be 15 days.")
+    if not dry_run and not (settings.cron_enabled and settings.cron_content_expiration_enabled
+                            and settings.content_expiration_apply_enabled):
+        raise RuntimeError("Destructive content expiration is disabled.")
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=15)
+    queries = (
+        ("documents", Document, select(Document).where(
+            Document.canonical_content_sha256.is_(None),
+            Document.backup_status != "backed_up", Document.is_deleted.is_(False))),
+        ("versions", DocumentFormatVersion, select(DocumentFormatVersion).where(
+            DocumentFormatVersion.canonical_content_sha256.is_(None),
+            DocumentFormatVersion.backup_status != "backed_up",
+            DocumentFormatVersion.is_deleted.is_(False))),
+        ("custom_templates", LegalTemplateVersion, select(LegalTemplateVersion).where(
+            LegalTemplateVersion.template_id.in_(select(LegalTemplate.id).where(
+                LegalTemplate.template_scope == "custom")),
+            LegalTemplateVersion.canonical_content_sha256.is_(None))),
+        ("audio", AudioRecording, select(AudioRecording).where(
+            AudioRecording.file_data.is_not(None), AudioRecording.drive_file_id.is_(None),
+            AudioRecording.backup_status != "backed_up", AudioRecording.is_deleted.is_(False))),
+    )
+    result = {}
+    for name, model, query in queries:
+        query = query.where(model.content_expired_at.is_(None),
+                            model.fallback_created_at <= cutoff).order_by(
+                            model.fallback_created_at, model.id).limit(limit)
+        if not dry_run:
+            query = query.with_for_update(skip_locked=True).execution_options(populate_existing=True)
+        rows = db.scalars(query).all()
+        result[name] = len(rows)
+        if dry_run:
+            continue
+        for row in rows:
+            if model is Document:
+                row.content = ""
+                row.template_values_snapshot = None
+            elif model is DocumentFormatVersion:
+                row.content_html = ""
+                row.content_json = {}
+            elif model is LegalTemplateVersion:
+                # Preserve null/non-null shape required by existing activation constraints.
+                row.content_html = ""
+                if row.original_content_html is not None:
+                    row.original_content_html = ""
+                if row.formatted_content_html is not None:
+                    row.formatted_content_html = ""
+            else:
+                row.file_data = None
+                row.transcript = None
+            row.content_expired_at = now
+        db.commit()
+    return {"dry_run": dry_run, "retention_days": 15, "candidates" if dry_run else "expired": result}
+
+
 if __name__ == "__main__":
     import argparse
     import json
@@ -50,4 +108,4 @@ if __name__ == "__main__":
     parser.parse_args()
     from app.db.session import SessionLocal
     with SessionLocal() as db:
-        print(json.dumps(retention_inventory(db)))
+        print(json.dumps({"inventory": retention_inventory(db), "expiration": expire_unbacked_content(db)}))
