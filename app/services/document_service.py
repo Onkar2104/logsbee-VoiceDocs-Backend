@@ -474,17 +474,20 @@ class DocumentService:
             DocumentFormatVersion.document_id == document.id
         ).all()
         recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).all()
-        targets = [(document, document.drive_file_id)]
-        targets.extend((version, version.drive_file_id) for version in versions)
-        targets.extend((recording, recording.drive_file_id) for recording in recordings)
-        for row, file_id in targets:
+        targets = [(row, field) for row in [document, *versions]
+                   for field in ("drive_file_id", "canonical_drive_file_id")]
+        targets.extend((recording, "drive_file_id") for recording in recordings)
+        for row, field in targets:
+            file_id = getattr(row, field)
             if not file_id:
                 continue
             owner_id = str(document.owner_user_id) if row is document or isinstance(row, DocumentFormatVersion) else str(row.user_id)
             try:
                 GoogleDriveService.delete_drive_file(db, owner_id, file_id)
-                row.drive_file_id = None
-                if hasattr(row, "drive_web_view_link"):
+                setattr(row, field, None)
+                if field == "canonical_drive_file_id":
+                    row.canonical_content_sha256 = None
+                elif hasattr(row, "drive_web_view_link"):
                     row.drive_web_view_link = None
                 if hasattr(row, "backup_status"):
                     row.backup_status = "not_backed_up"
@@ -626,8 +629,8 @@ class DocumentService:
         ).first()
         if version is None:
             raise HTTPException(status_code=404, detail="Deleted formatted version not found.")
-        if version.drive_file_id:
-            GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), version.drive_file_id)
+        for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
+            GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), file_id)
         db.delete(version)
         db.commit()
         return {"message": "Formatted version permanently deleted."}
@@ -688,11 +691,11 @@ class DocumentService:
         ).all()
         for version in versions:
             document = db.get(Document, version.document_id)
-            if version.drive_file_id:
-                try:
-                    GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), version.drive_file_id)
-                except HTTPException:
-                    continue
+            try:
+                for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
+                    GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), file_id)
+            except HTTPException:
+                continue
             db.delete(version)
             db.commit()
             deleted_versions += 1
