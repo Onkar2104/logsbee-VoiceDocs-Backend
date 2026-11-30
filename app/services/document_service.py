@@ -268,12 +268,18 @@ class DocumentService:
     @staticmethod
     def _backup_canonical_content(db: Session, document: Document) -> bool:
         from app.services.drive_content_storage import DriveContentStorage
+        document_id = document.id
+        snapshot = document.content
         try:
             remote = DriveContentStorage.upload(
-                db, document.owner_user_id, document.id,
-                {"schema_version": 1, "content": document.content},
+                db, document.owner_user_id, document_id,
+                {"schema_version": 1, "content": snapshot},
             )
         except HTTPException:
+            return False
+        document = db.query(Document).filter(Document.id == document_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+        if document is None or document.content != snapshot:
+            db.rollback()
             return False
         document.canonical_drive_file_id = remote["file_id"]
         document.canonical_content_sha256 = remote["sha256"]
@@ -344,8 +350,12 @@ class DocumentService:
             document.backup_status = "backed_up"
             document.last_backup_at = datetime.now(timezone.utc)
             db.commit()
+        if not document.canonical_content_sha256:
+            cls._backup_canonical_content(db, document)
         audio_items = db.query(AudioRecording).filter(
             AudioRecording.document_id == document.id,
+            AudioRecording.is_deleted.is_(False),
+            AudioRecording.file_data.isnot(None),
             AudioRecording.backup_status != "backed_up",
         ).all()
         audio_backed_up = 0
@@ -408,6 +418,8 @@ class DocumentService:
         for key in metadata_fields.intersection(changes):
             setattr(document, key, changes[key])
         document.title = title
+        if document.content != content:
+            document.canonical_content_sha256 = None
         document.content = content
         document.backup_status = "not_backed_up"
         document.updated_by = uuid.UUID(user.id)
@@ -418,7 +430,7 @@ class DocumentService:
         DocumentRepository.commit(db)
         db.refresh(document)
 
-        if cls._automatic_backup_enabled(db, document.owner_user_id):
+        if GoogleDriveService.connection(db, str(document.owner_user_id)):
             try:
                 if document.drive_file_id:
                     remote = GoogleDriveService.update_drive_document(
@@ -435,6 +447,7 @@ class DocumentService:
                     document.last_backup_at = datetime.now(timezone.utc)
                     DocumentRepository.commit(db)
                     db.refresh(document)
+                    cls._backup_canonical_content(db, document)
             except HTTPException:
                 db.rollback()
                 document = DocumentRepository.get_active_by_id(db, document_id)
