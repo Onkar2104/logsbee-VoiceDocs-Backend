@@ -254,8 +254,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     document.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(version)
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
             version.drive_file_id = remote.get("id")
@@ -267,6 +266,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         except HTTPException:
             db.rollback()
             version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version.id).first()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {
         "id": version.id,
         "version_number": version.version_number,
@@ -315,8 +316,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
     document.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(version)
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
             version.drive_file_id = remote.get("id")
@@ -364,8 +364,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     db.commit()
     db.refresh(version)
 
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             if version.drive_file_id:
                 remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", html)
