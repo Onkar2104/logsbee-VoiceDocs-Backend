@@ -434,11 +434,13 @@ def list_document_versions(document_id: uuid.UUID, db: Session = Depends(get_db)
         DocumentFormatVersion.document_id == document.id,
         DocumentFormatVersion.is_deleted.is_(False),
     ).order_by(DocumentFormatVersion.version_number.desc()).all()
+    from app.services.content_storage_status import storage_fields
     return {
         "active_version_id": document.active_format_version_id,
         "items": [{
             "id": item.id,
             "version_number": item.version_number,
+            **storage_fields(item),
             "version_source": (item.legal_metadata or {}).get("source", "legacy"),
             "backup_status": item.backup_status,
             "created_at": item.created_at,
@@ -469,7 +471,9 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
         if not isinstance(payload, dict) or not isinstance(payload.get("content_json"), dict) or not isinstance(payload.get("content_html"), str):
             raise HTTPException(502, "Invalid canonical formatted content.")
         content_json, content_html = payload["content_json"], payload["content_html"]
+    from app.services.content_storage_status import storage_fields
     return {
+        **storage_fields(version),
         "id": version.id,
         "version_number": version.version_number,
         "content_json": content_json,
@@ -607,7 +611,8 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
         from app.repositories.document_repository import DocumentRepository
         share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
         can_edit = bool(share and share.edit_request_status == "approved")
-    response = DocumentResponse.model_validate(document)
+    from app.services.content_storage_status import storage_fields
+    response = DocumentResponse.model_validate(document).model_copy(update=storage_fields(document))
     from app.services.case_service import CaseService
     from app.services.client_service import ClientService
 
