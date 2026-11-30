@@ -64,7 +64,8 @@ class LegalTemplateVersion(Base):
     canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     storage_owner_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utc_now)
+    content_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     original_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     formatted_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
