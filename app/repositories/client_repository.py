@@ -1,4 +1,4 @@
-from sqlalchemy import exists, or_
+from sqlalchemy import case, exists, func, or_
 from app.models.client import Client, ClientAssignment, CaseAssignment
 
 
@@ -26,18 +26,25 @@ class ClientRepository:
         query = cls.scoped_query(db, account_id, user_id, is_admin)
         if archived != "all":
             query = query.filter(Client.is_archived.is_(archived == "archived"))
+        ranking = []
         if search and search.strip():
             term = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{term}%"
-            query = query.filter(or_(
-                Client.first_name.ilike(pattern, escape="\\"),
-                Client.last_name.ilike(pattern, escape="\\"),
-                (Client.first_name + " " + Client.last_name).ilike(pattern, escape="\\"),
-                Client.email.ilike(pattern, escape="\\"),
-                Client.phone_number.ilike(pattern, escape="\\"),
-            ))
+            full_name = Client.first_name + " " + Client.last_name
+            fields = (Client.first_name, Client.last_name, full_name, Client.email, Client.phone_number)
+            partial = or_(*(field.ilike(pattern, escape="\\") for field in fields))
+            raw = search.strip()
+            names = (Client.first_name, Client.last_name, full_name)
+            exact = or_(*(func.lower(field) == raw.lower() for field in fields))
+            if db.get_bind().dialect.name == "postgresql" and len(raw) >= 3 and not any(c.isdigit() or c == "@" for c in raw):
+                fuzzy = or_(*(field.bool_op("%")(raw) for field in names))
+                query = query.filter(or_(partial, fuzzy))
+                ranking = [case((exact, 0), (partial, 1), else_=2), func.greatest(*(func.similarity(field, raw) for field in names)).desc()]
+            else:
+                query = query.filter(partial)
+                ranking = [case((exact, 0), else_=1)]
         total = query.count()
-        items = query.order_by(Client.created_at.desc(), Client.id.desc()).offset(
+        items = query.order_by(*ranking, Client.created_at.desc(), Client.id.desc()).offset(
             (page - 1) * page_size
         ).limit(page_size).all()
         return items, total
