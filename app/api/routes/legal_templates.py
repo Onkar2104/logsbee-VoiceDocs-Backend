@@ -26,6 +26,8 @@ from app.services.legal_template_workspace_analysis import WorkspaceAnalysis
 from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_formatting import format_template_content
 from app.services.template_content_storage import TemplateContentStorage
+from app.models.legal_template import LegalTemplateVersion
+from app.services.content_backup_worker import backup_custom_template_after_commit
 
 router = APIRouter(prefix="/templates", tags=["Legal Templates"])
 
@@ -40,7 +42,11 @@ def version_response(db, template, version):
 def write(db, operation, *args, **kwargs):
     try:
         result = operation(db, *args, **kwargs)
+        version = result.get('version') if isinstance(result, dict) else result
+        version_id = version.id if isinstance(version, LegalTemplateVersion) else None
         db.commit()
+        if version_id is not None:
+            backup_custom_template_after_commit(db, version_id)
         return result
     except Exception:
         db.rollback()
