@@ -38,6 +38,8 @@ class LegalTemplateWorkspace:
             ).with_for_update().execution_options(populate_existing=True))
             if version is None:
                 raise HTTPException(404, "Template version not found.")
+            if version.content_expired_at is not None:
+                raise HTTPException(410, "Template content has expired.")
             if (version.activated_at is not None or version.published_at is not None
                     or version.review_status != "draft"):
                 raise HTTPException(409, "Create a new draft to edit this version.")
@@ -81,6 +83,8 @@ class LegalTemplateWorkspace:
         ))
         if source is None:
             raise HTTPException(404, "Template version not found.")
+        if source.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if source.activated_at is None and source.published_at is None:
             raise HTTPException(409, "Edit the existing draft instead.")
         if source.original_content_html is None:
