@@ -26,6 +26,7 @@ def context(monkeypatch):
         monkeypatch.setattr(jobs.settings, flag, False)
     monkeypatch.setattr(jobs.settings, "payment_reminder_worker_enabled", False)
     monkeypatch.setattr(jobs.settings, "content_expiration_apply_enabled", False)
+    monkeypatch.setattr(jobs.settings, "trash_cleanup_apply_enabled", False)
     monkeypatch.setattr(jobs.settings, "verified_content_cleanup_enabled", False)
     engine = MagicMock()
     lock = engine.connect.return_value.__enter__.return_value
@@ -96,13 +97,17 @@ def test_retention_notification_dispatch(context, monkeypatch):
     worker.assert_called_once_with(session.return_value.__enter__.return_value)
 
 
-def test_trash_dispatch_mocked(context, monkeypatch):
+@pytest.mark.parametrize("apply", [False, True])
+def test_trash_dispatch_mocked(context, monkeypatch, apply):
     _, _, session, auth = context
     monkeypatch.setattr(jobs.settings, FLAGS["trash-cleanup"], True)
-    worker = Mock(return_value={"documents": 0, "audio": 0, "versions": 0})
+    monkeypatch.setattr(jobs.settings, "trash_cleanup_apply_enabled", apply)
+    worker = Mock(return_value={"dry_run": not apply})
     monkeypatch.setattr(jobs.DocumentService, "purge_expired_trash", worker)
-    assert jobs.run_job("trash-cleanup", auth)["status"] == "finished"
-    worker.assert_called_once_with(session.return_value.__enter__.return_value)
+    result = jobs.run_job("trash-cleanup", auth)
+    assert result["status"] == "finished"
+    assert result["result"]["dry_run"] is not apply
+    worker.assert_called_once_with(session.return_value.__enter__.return_value, dry_run=not apply)
 
 
 def test_payment_requires_worker_flag(context, monkeypatch):
