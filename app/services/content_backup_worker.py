@@ -122,6 +122,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     documents = db.execute(select(Document.id, Document.owner_user_id).where(
         Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
         Document.content_expired_at.is_(None),
+        Document.fallback_created_at.is_not(None),
         or_(Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None)),
     ).order_by(Document.created_at, Document.id).limit(limit)).all()
     jobs.extend((Document, rid, owner, ("content", "template_values_snapshot")) for rid, owner in documents)
@@ -129,6 +130,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         Document, Document.id == DocumentFormatVersion.document_id).where(
         Document.owner_user_id.in_(eligible), Document.is_deleted.is_(False),
         DocumentFormatVersion.is_deleted.is_(False), DocumentFormatVersion.content_expired_at.is_(None),
+        DocumentFormatVersion.fallback_created_at.is_not(None),
         or_(DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None)),
     ).order_by(DocumentFormatVersion.created_at, DocumentFormatVersion.id).limit(limit)).all()
     jobs.extend((DocumentFormatVersion, rid, owner, ("content_json", "content_html")) for rid, owner in versions)
@@ -137,6 +139,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         LegalTemplate.template_scope == "custom", LegalTemplateVersion.content_expired_at.is_(None),
         or_(LegalTemplateVersion.storage_owner_user_id.in_(eligible),
             LegalTemplateVersion.storage_owner_user_id.is_(None) & LegalTemplate.created_by.in_(eligible)),
+        LegalTemplateVersion.fallback_created_at.is_not(None),
         or_(LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None)),
     ).order_by(LegalTemplateVersion.created_at, LegalTemplateVersion.id).limit(limit)).all()
     jobs.extend((LegalTemplateVersion, rid, storage_owner or creator, TemplateContentStorage.FIELDS)
@@ -145,30 +148,28 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None),
     )
-    if not settings.verified_content_cleanup_enabled:
-        audio_query = audio_query.where(or_(AudioRecording.drive_file_id.is_(None),
-                                            AudioRecording.backup_status != "backed_up"))
+    audio_query = audio_query.where(or_(AudioRecording.drive_file_id.is_(None),
+                                        AudioRecording.backup_status != "backed_up"))
     audio = db.execute(audio_query.order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
     transcript_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.transcript_expired_at.is_(None), AudioRecording.transcript.is_not(None))
-    if not settings.verified_content_cleanup_enabled:
-        transcript_query = transcript_query.where(or_(AudioRecording.transcript_sha256.is_(None),
-                                                      AudioRecording.transcript_drive_file_id.is_(None)))
+    transcript_query = transcript_query.where(or_(AudioRecording.transcript_sha256.is_(None),
+                                                  AudioRecording.transcript_drive_file_id.is_(None)))
     transcripts = db.execute(transcript_query.order_by(
         AudioRecording.transcript_fallback_created_at, AudioRecording.id).limit(limit)).all()
     counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio) + len(transcripts),
               "transcripts_backed_up": 0, "transcripts_failed": 0}
     for model, rid, owner, fields in jobs:
         try:
-            counts["backed_up" if stage(db, model, rid, owner, fields) else "failed"] += 1
+            counts["backed_up" if stage(db, model, rid, owner, fields, verify_readback=True) else "failed"] += 1
         except Exception as exc:
             db.rollback()
             counts["failed"] += 1
             log.warning("Canonical backup failed: model=%s exception=%s", model.__name__, type(exc).__name__)
     for rid, owner in audio:
         try:
-            GoogleDriveService.backup_recording(db, str(owner), rid)
+            GoogleDriveService.backup_recording(db, str(owner), rid, preserve_fallback=True)
             counts["backed_up"] += 1
         except Exception as exc:
             db.rollback()
@@ -177,7 +178,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     from app.services.audio_transcript_storage import backup_transcript
     for rid, owner in transcripts:
         try:
-            status = backup_transcript(db, owner, rid)
+            status = backup_transcript(db, owner, rid, clear=False)
             if status != "backed_up":
                 raise RuntimeError("Transcript backup incomplete.")
             counts["transcripts_backed_up"] += 1
