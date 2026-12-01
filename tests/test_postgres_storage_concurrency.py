@@ -295,3 +295,147 @@ def test_trash_cleanup_protects_primary_case_document(pg, monkeypatch):
         assert protected.drive_file_id == "protected-file"
         assert db.get(Document, ordinary_id) is None
     remote_delete.assert_not_called()
+
+
+@pytest.fixture
+def trash_apply(monkeypatch):
+    from app.core.config import settings
+    from app.services.document_service import DocumentService
+    for flag in ("cron_enabled", "cron_trash_cleanup_enabled", "trash_cleanup_apply_enabled"):
+        monkeypatch.setattr(settings, flag, True)
+    return DocumentService
+
+
+def test_trash_skips_document_locked_for_restore(pg, monkeypatch, trash_apply):
+    from unittest.mock import Mock
+    from app.services.google_drive_service import GoogleDriveService
+    rid, owner = seed(pg, backed=True)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        row.is_deleted = True
+        row.deleted_at = NOW - timedelta(days=31)
+        db.commit()
+    remote = Mock(side_effect=AssertionError("Locked content must not be deleted"))
+    monkeypatch.setattr(GoogleDriveService, "delete_drive_file", remote)
+    with Session(pg) as restoring, Session(pg) as worker:
+        row = restoring.scalar(select(Document).where(Document.id == rid).with_for_update())
+        row.is_deleted = False
+        row.deleted_at = None
+        restoring.flush()
+        result = trash_apply.purge_expired_trash(worker, dry_run=False, now=NOW)
+        assert result["documents"] == 0
+        assert result["skipped"] == 1
+        restoring.commit()
+        assert trash_apply.purge_expired_trash(worker, dry_run=False, now=NOW)["documents"] == 0
+    with Session(pg) as db:
+        assert db.get(Document, rid).is_deleted is False
+        assert db.get(Document, rid).canonical_drive_file_id == "fake-file"
+    remote.assert_not_called()
+
+
+@pytest.mark.parametrize("child_kind", ["audio", "version"])
+def test_trash_defers_parent_when_linked_child_locked(pg, monkeypatch, trash_apply, child_kind):
+    from unittest.mock import Mock
+    from app.services.google_drive_service import GoogleDriveService
+    rid, owner = seed(pg, backed=True)
+    cid = uuid4()
+    cutoff = NOW - timedelta(days=31)
+    with Session(pg) as db:
+        parent = db.get(Document, rid)
+        parent.is_deleted = True
+        parent.deleted_at = cutoff
+        if child_kind == "audio":
+            model = AudioRecording
+            child = model(id=cid, user_id=owner, document_id=rid,
+                          file_name="test.webm", mime_type="audio/webm",
+                          file_size=4, file_data=b"keep", drive_file_id="child-file",
+                          is_deleted=True, deleted_at=cutoff)
+        else:
+            model = DocumentFormatVersion
+            child = model(id=cid, document_id=rid, version_number=1,
+                          content_json={}, content_html="keep", created_by=owner,
+                          drive_file_id="child-file", is_deleted=True, deleted_at=cutoff)
+        db.add(child)
+        db.commit()
+    remote = Mock(side_effect=AssertionError("No remote deletion before all child locks"))
+    monkeypatch.setattr(GoogleDriveService, "delete_drive_file", remote)
+    with Session(pg) as locker, Session(pg) as worker:
+        locker.scalar(select(model).where(model.id == cid).with_for_update())
+        result = trash_apply.purge_expired_trash(worker, dry_run=False, now=NOW)
+        assert result["documents"] == result["audio"] == result["versions"] == 0
+        assert result["skipped"] == 1
+        locker.rollback()
+    with Session(pg) as db:
+        assert db.get(Document, rid).canonical_drive_file_id == "fake-file"
+        assert db.get(model, cid).drive_file_id == "child-file"
+    remote.assert_not_called()
+
+
+def test_trash_failed_drive_cleanup_retains_parent_and_retries(pg, monkeypatch, trash_apply):
+    from fastapi import HTTPException
+    from unittest.mock import Mock
+    from app.services.google_drive_service import GoogleDriveService
+    rid, owner = seed(pg, backed=True)
+    aid = uuid4()
+    cutoff = NOW - timedelta(days=31)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        row.is_deleted = True
+        row.deleted_at = cutoff
+        row.drive_file_id = "docx-file"
+        db.add(AudioRecording(id=aid, user_id=owner, document_id=rid,
+                              file_name="test.webm", mime_type="audio/webm",
+                              file_size=4, file_data=b"keep", drive_file_id="audio-file",
+                              is_deleted=True, deleted_at=cutoff))
+        db.commit()
+    def delete(_db, _owner, file_id):
+        if file_id == "fake-file":
+            raise HTTPException(502, "Simulated Drive failure")
+    remote = Mock(side_effect=delete)
+    monkeypatch.setattr(GoogleDriveService, "delete_drive_file", remote)
+    with Session(pg) as worker:
+        result = trash_apply.purge_expired_trash(worker, dry_run=False, now=NOW)
+        assert result["failed"] == 1
+        assert result["documents"] == result["audio"] == 0
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.is_deleted and row.drive_file_id is None
+        assert row.canonical_drive_file_id == "fake-file"
+        assert row.canonical_content_sha256 == "a"*64
+        child = db.get(AudioRecording, aid)
+        assert child.file_data == b"keep"
+        assert child.drive_file_id is None
+    assert {call.args[2] for call in remote.call_args_list} == {"fake-file", "docx-file", "audio-file"}
+    remote.reset_mock(side_effect=True)
+    with Session(pg) as worker:
+        result = trash_apply.purge_expired_trash(worker, dry_run=False, now=NOW)
+        assert result["documents"] == 1 and result["failed"] == 0
+    assert [call.args[2] for call in remote.call_args_list] == ["fake-file"]
+    with Session(pg) as db:
+        assert db.get(Document, rid) is None
+        assert db.get(AudioRecording, aid) is None
+
+
+def test_audio_restore_reloads_stale_identity_map(pg, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.google_drive_service import GoogleDriveService
+    from fastapi import HTTPException
+    aid, owner = uuid4(), uuid4()
+    with Session(pg) as db:
+        db.add(AudioRecording(id=aid, user_id=owner, file_name="test.webm",
+                              mime_type="audio/webm", file_size=4, file_data=b"keep",
+                              is_deleted=True, deleted_at=NOW))
+        db.commit()
+    with Session(pg) as stale, Session(pg) as other:
+        old = stale.get(AudioRecording, aid)
+        assert old.is_deleted
+        row = other.get(AudioRecording, aid)
+        row.is_deleted = False
+        row.deleted_at = None
+        other.commit()
+        monkeypatch.setattr(GoogleDriveService, "_can_manage_recording", lambda *args: True)
+        with pytest.raises(HTTPException) as exc:
+            GoogleDriveService.restore_recording(stale, aid, SimpleNamespace(id=str(owner)))
+        assert exc.value.status_code == 404
+        assert old.is_deleted is False
+        stale.rollback()
