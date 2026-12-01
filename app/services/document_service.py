@@ -485,11 +485,13 @@ class DocumentService:
         return cls._with_content(db, document)
 
     @classmethod
-    def _get_account_document(cls, db: Session, document_id: uuid.UUID, user, include_deleted: bool = False):
+    def _get_account_document(cls, db: Session, document_id: uuid.UUID, user, include_deleted: bool = False, *, lock: bool = False):
         account_id = cls._require_account(user)
         query = db.query(Document).filter(Document.id == document_id, Document.account_id == account_id)
         if not include_deleted:
             query = query.filter(Document.is_deleted.is_(False))
+        if lock:
+            query = query.populate_existing().with_for_update()
         document = query.first()
         if document is None:
             raise HTTPException(status_code=404, detail="Document not found.")
@@ -499,12 +501,12 @@ class DocumentService:
 
     @classmethod
     def _delete_document_drive_backups(cls, db: Session, document: Document) -> list[str]:
-        """Delete linked Drive files, retaining failed IDs for a safe retry."""
+        """Delete linked Drive files under the caller's parent lock; caller commits."""
         failures = []
         versions = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.document_id == document.id
-        ).all()
-        recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).all()
+        ).order_by(DocumentFormatVersion.id).populate_existing().with_for_update().all()
+        recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).order_by(AudioRecording.id).populate_existing().with_for_update().all()
         targets = [(row, field) for row in [document, *versions]
                    for field in ("drive_file_id", "canonical_drive_file_id")]
         targets.extend((recording, field) for recording in recordings
@@ -527,7 +529,6 @@ class DocumentService:
                     row.backup_status = "not_backed_up"
             except HTTPException:
                 failures.append(file_id)
-        db.commit()
         return failures
 
     @classmethod
@@ -567,7 +568,7 @@ class DocumentService:
 
     @classmethod
     def restore_document(cls, db: Session, document_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user, include_deleted=True)
+        document = cls._get_account_document(db, document_id, user, include_deleted=True, lock=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Document is not in Trash.")
         deleted_at = document.deleted_at.replace(tzinfo=timezone.utc) if document.deleted_at and document.deleted_at.tzinfo is None else document.deleted_at
@@ -582,13 +583,14 @@ class DocumentService:
 
     @classmethod
     def permanently_delete_document(cls, db: Session, document_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user, include_deleted=True)
+        document = cls._get_account_document(db, document_id, user, include_deleted=True, lock=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Move the document to Trash before permanently deleting it.")
         if document.is_primary_case_document:
             raise HTTPException(409, "Primary case documents cannot be permanently deleted.")
         failures = cls._delete_document_drive_backups(db, document)
         if failures:
+            db.commit()  # Persist completed remote deletions for a later retry.
             raise HTTPException(status_code=502, detail=f"{len(failures)} Google Drive backup(s) could not be deleted. Retry permanent deletion after reconnecting Google Drive.")
         db.query(AudioRecording).filter(AudioRecording.document_id == document.id).delete(synchronize_session=False)
         document.active_format_version_id = None
@@ -636,12 +638,12 @@ class DocumentService:
 
     @classmethod
     def restore_version(cls, db: Session, document_id: uuid.UUID, version_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user)
+        document = cls._get_account_document(db, document_id, user, lock=True)
         version = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.id == version_id,
             DocumentFormatVersion.document_id == document.id,
             DocumentFormatVersion.is_deleted.is_(True),
-        ).first()
+        ).populate_existing().with_for_update().first()
         if version is None:
             raise HTTPException(status_code=404, detail="Deleted formatted version not found.")
         deleted_at = version.deleted_at.replace(tzinfo=timezone.utc) if version.deleted_at and version.deleted_at.tzinfo is None else version.deleted_at
@@ -656,12 +658,12 @@ class DocumentService:
 
     @classmethod
     def permanently_delete_version(cls, db: Session, document_id: uuid.UUID, version_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user)
+        document = cls._get_account_document(db, document_id, user, lock=True)
         version = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.id == version_id,
             DocumentFormatVersion.document_id == document.id,
             DocumentFormatVersion.is_deleted.is_(True),
-        ).first()
+        ).populate_existing().with_for_update().first()
         if version is None:
             raise HTTPException(status_code=404, detail="Deleted formatted version not found.")
         for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
@@ -741,15 +743,19 @@ class DocumentService:
                                    "linked_versions": linked_versions,
                                    "linked_audio": linked_audio}}
 
-        deleted_documents = deleted_audio = deleted_versions = 0
-        # Fetch each candidate again after prior commits; do not act on a stale
-        # preloaded ORM object or a row that no longer satisfies the cutoff.
+        deleted_documents = deleted_audio = deleted_versions = failed = skipped = 0
+        # Snapshot IDs, then recheck eligibility while locking each row. Lock
+        # parents before versions; never hold a stale object across a commit.
         for (document_id,) in documents.with_entities(Document.id).all():
-            document = documents.filter(Document.id == document_id).first()
+            document = documents.filter(Document.id == document_id).populate_existing().with_for_update(skip_locked=True).first()
             if document is None:
+                skipped += 1
+                db.rollback()
                 continue
             failures = cls._delete_document_drive_backups(db, document)
             if failures:
+                failed += 1
+                db.commit()  # Preserve successful remote deletions, keep the row.
                 continue
             db.query(AudioRecording).filter(AudioRecording.document_id == document.id).delete(synchronize_session=False)
             document.active_format_version_id = None
@@ -758,34 +764,49 @@ class DocumentService:
             db.commit()
             deleted_documents += 1
 
-        for (version_id,) in versions.with_entities(DocumentFormatVersion.id).all():
-            version = versions.filter(DocumentFormatVersion.id == version_id).first()
-            if version is None:
+        for version_id, document_id in versions.with_entities(DocumentFormatVersion.id, DocumentFormatVersion.document_id).all():
+            document = db.query(Document).filter(
+                Document.id == document_id, Document.is_deleted.is_(False)
+            ).populate_existing().with_for_update(skip_locked=True).first()
+            if document is None:
+                skipped += 1
+                db.rollback()
                 continue
-            document = db.get(Document, version.document_id)
+            version = versions.filter(DocumentFormatVersion.id == version_id).populate_existing().with_for_update(of=DocumentFormatVersion, skip_locked=True).first()
+            if version is None:
+                skipped += 1
+                db.rollback()
+                continue
             try:
                 for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
                     GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), file_id)
             except HTTPException:
+                failed += 1
+                db.rollback()
                 continue
             db.delete(version)
             db.commit()
             deleted_versions += 1
 
         for (audio_id,) in audio.with_entities(AudioRecording.id).all():
-            item = audio.filter(AudioRecording.id == audio_id).first()
+            item = audio.filter(AudioRecording.id == audio_id).populate_existing().with_for_update(skip_locked=True).first()
             if item is None:
+                skipped += 1
+                db.rollback()
                 continue
             try:
                 for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
                     GoogleDriveService.delete_drive_file(db, str(item.user_id), file_id)
             except HTTPException:
+                failed += 1
+                db.rollback()
                 continue
             db.delete(item)
             db.commit()
             deleted_audio += 1
         return {"dry_run": False, "retention_days": 30,
-                "documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions}
+                "documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions,
+                "failed": failed, "skipped": skipped}
 
     @classmethod
     def share(cls, db: Session, document_id: uuid.UUID, target_user_id: uuid.UUID, user, access_token: str):
