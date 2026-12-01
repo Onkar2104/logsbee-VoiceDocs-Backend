@@ -4,6 +4,7 @@ import logging
 from sqlalchemy import select
 from app.core.config import settings
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
+from app.models.google_drive import GoogleDriveConnection
 from app.services.template_content_storage import TemplateContentStorage
 
 log = logging.getLogger(__name__)
@@ -92,7 +93,8 @@ def run_template_cleanup(db, *, dry_run=True, limit=25):
             query = query.where(version.repository_content_path.is_not(None))
         else:
             query = query.where(version.storage_owner_user_id.is_not(None),
-                                version.canonical_drive_file_id.is_not(None))
+                                version.canonical_drive_file_id.is_not(None),
+                                version.storage_owner_user_id.in_(select(GoogleDriveConnection.user_id)))
         ids = db.scalars(query.order_by(version.fallback_created_at, version.id).limit(limit)).all()
         for version_id in ids:
             try:
