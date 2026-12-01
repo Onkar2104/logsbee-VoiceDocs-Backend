@@ -5,6 +5,7 @@ Dry run performs database reads only; apply uploads and verifies remote content.
 """
 import argparse
 import json
+import os
 import sys
 from time import monotonic
 from uuid import UUID
@@ -205,8 +206,15 @@ def main():
     parser.add_argument("--category", choices=tuple(candidates()))
     parser.add_argument("--quiet", action="store_true", help="Suppress live progress (JSON report remains).")
     args = parser.parse_args()
-    if args.apply and settings.environment.lower() in ("prod", "production"):
-        parser.error("Apply is restricted to non-production environments during development.")
+    if args.apply and settings.environment.strip().lower() in ("prod", "production"):
+        if os.getenv("CONTENT_MIGRATION_ALLOW_PRODUCTION", "false").strip().lower() != "true":
+            parser.error("Production migration requires CONTENT_MIGRATION_ALLOW_PRODUCTION=true.")
+        print(
+            "WARNING: Production content migration explicitly enabled. "
+            "Existing database copies will be preserved.",
+            file=sys.stderr,
+            flush=True,
+        )
     from app.db.session import SessionLocal
     with SessionLocal() as db:
         result = migrate(db, apply=args.apply, owner_id=args.owner_id, batch_size=args.batch_size,
