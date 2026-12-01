@@ -171,3 +171,67 @@ def test_advisory_lock_blocks_second_connection(pg):
         finally:
             second.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
             second.commit()
+
+
+def test_trash_preview_counts_cutoff_and_linked_content(pg, monkeypatch):
+    from unittest.mock import Mock
+    from app.services.document_service import DocumentService, GoogleDriveService
+
+    owner, account = uuid4(), uuid4()
+    cutoff = NOW - timedelta(days=30)
+    old, boundary, young, active = (uuid4() for _ in range(4))
+    remote_delete = Mock(side_effect=AssertionError("Dry run must not contact Drive"))
+    monkeypatch.setattr(GoogleDriveService, "delete_drive_file", remote_delete)
+
+    with Session(pg) as db:
+        for rid, deleted, deleted_at in (
+            (old, True, cutoff - timedelta(days=1)),
+            (boundary, True, cutoff),
+            (young, True, cutoff + timedelta(seconds=1)),
+            (active, False, cutoff),
+        ):
+            db.add(Document(id=rid, owner_user_id=owner, account_id=account,
+                            title="Trash fixture", content="keep",
+                            is_deleted=deleted, deleted_at=deleted_at))
+        db.flush()
+        for parent, number, deleted, deleted_at in (
+            (old, 1, False, None),
+            (boundary, 1, True, cutoff),
+            (active, 1, True, cutoff),
+            (active, 2, True, cutoff + timedelta(seconds=1)),
+            (active, 3, False, cutoff),
+            (young, 1, True, cutoff),
+        ):
+            db.add(DocumentFormatVersion(document_id=parent, version_number=number,
+                       content_json={}, content_html="keep", created_by=owner,
+                       is_deleted=deleted, deleted_at=deleted_at))
+        for parent, deleted, deleted_at in (
+            (old, False, None),
+            (boundary, True, cutoff),
+            (None, True, cutoff),
+            (active, True, cutoff),
+            (young, True, cutoff),
+            (None, True, cutoff + timedelta(seconds=1)),
+            (None, False, cutoff),
+        ):
+            db.add(AudioRecording(user_id=owner, document_id=parent,
+                       file_name="test.webm", mime_type="audio/webm", file_size=4,
+                       file_data=b"keep", is_deleted=deleted, deleted_at=deleted_at))
+        db.commit()
+
+    with Session(pg) as db:
+        result = DocumentService.purge_expired_trash(db, now=NOW)
+        assert result == {
+            "dry_run": True, "retention_days": 30,
+            "candidates": {"documents": 2, "versions": 1, "audio": 3,
+                           "linked_versions": 2, "linked_audio": 2},
+        }
+        assert DocumentService.purge_expired_trash(db, now=NOW) == result
+        assert not db.new and not db.dirty and not db.deleted
+    with Session(pg) as db:
+        assert db.query(Document).count() == 4
+        assert db.query(DocumentFormatVersion).count() == 6
+        assert db.query(AudioRecording).count() == 7
+        assert db.get(Document, old).content == "keep"
+        assert all(row.file_data == b"keep" for row in db.query(AudioRecording))
+    remote_delete.assert_not_called()
