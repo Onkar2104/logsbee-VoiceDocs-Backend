@@ -55,8 +55,8 @@ def run_job(job: str, authorization: str = Header(default="")):
                         from app.services.verified_content_cleanup import run_verified_cleanup
                         result['verified_cleanup'] = run_verified_cleanup(db, dry_run=False)
                         from app.services.content_cleanup import clear_recording_copy
-                        from sqlalchemy import select
-                        from app.models.google_drive import AudioRecording
+                        from sqlalchemy import select, func
+                        from app.models.google_drive import AudioRecording, GoogleDriveConnection
                         recording_cleanup = {}
                         for category in ('audio', 'transcripts'):
                             transcript = category == 'transcripts'
@@ -66,7 +66,9 @@ def run_job(job: str, authorization: str = Header(default="")):
                                        model.file_data.is_not(None), model.content_expired_at.is_(None),
                                        model.drive_file_id.is_not(None), model.backup_status == 'backed_up')
                             rows = db.execute(select(model.id, model.user_id).where(
-                                model.is_deleted.is_(False), *filters).order_by(model.id).limit(25)).all()
+                                model.is_deleted.is_(False),
+                                model.user_id.in_(select(GoogleDriveConnection.user_id)),
+                                *filters).order_by(func.random()).limit(25)).all()
                             counts = {'cleared': 0, 'failed': 0}
                             for rid, owner in rows:
                                 try:
