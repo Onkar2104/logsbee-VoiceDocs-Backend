@@ -8,12 +8,12 @@ from scripts.generate_cron_workflow import JOBS, OUTPUT, ROOT, TEMPLATE, render,
 
 
 def test_default_workflow_matches_example():
-    values = dotenv_values(ROOT / ".env.cron.example", interpolate=False)
+    values = dotenv_values(ROOT / "env" / ".env.cron.example", interpolate=False)
     assert render(values, TEMPLATE.read_text(encoding="utf-8")) == OUTPUT.read_text(encoding="utf-8")
 
 
 def test_schedule_changes_all_dispatch_mappings():
-    values = dotenv_values(ROOT / ".env.cron.example", interpolate=False)
+    values = dotenv_values(ROOT / "env" / ".env.cron.example", interpolate=False)
     values["CRON_BACKUP_SCHEDULE"] = "7 */3 * * *"
     values["CRON_SECRET"] = "never-embed-this-secret"
     generated = render(values, TEMPLATE.read_text(encoding="utf-8"))
@@ -31,7 +31,7 @@ def test_invalid_schedule(invalid):
 
 
 def test_duplicate_schedule_rejected():
-    values = dotenv_values(ROOT / ".env.cron.example", interpolate=False)
+    values = dotenv_values(ROOT / "env" / ".env.cron.example", interpolate=False)
     values[JOBS[1][1]] = values[JOBS[0][1]]
     with pytest.raises(ValueError, match="distinct"):
         render(values, TEMPLATE.read_text(encoding="utf-8"))

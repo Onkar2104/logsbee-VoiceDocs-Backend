@@ -11,7 +11,7 @@
 
 Generate a fresh production CRON secret (at least 32 characters; e.g. Python secrets.token_hex(32)). Store privately. Keep VOICEDOCS_REMINDER_SERVICE_TOKEN separate and identical across the identity and VoiceDocs services.
 
-Runtime CRON configuration is documented in .env.cron.example. Locally copy it to .env.cron (ignored by Git). Existing .env values remain supported; .env.cron wins over .env, and Render process environment variables win over both. On Render set runtime flags in the dashboard, not a committed secret file.
+Runtime CRON configuration is documented in env/.env.cron.example. Locally copy it to env/.env.cron (ignored by Git). Existing root .env and .env.cron files remain supported when corresponding files in env/ are absent; env/.env.cron wins over env/.env in the default configuration, and Render process environment variables win over both. An explicit VOICEDOCS_ENV_FILE selection does not load the default local CRON file. Set VOICEDOCS_CRON_ENV_FILE only when the intended matching file is needed. On Render set runtime flags in the dashboard, not a committed secret file.
 
 Initial flags:
 
@@ -65,7 +65,7 @@ Backup every six hours at 05:37, 11:37, 17:37, 23:37 IST; payment reminders ever
 
 ## Change timing without changing backend code
 
-Copy .env.cron.example to .env.cron if absent. Edit the five *_SCHEDULE expressions in .env.cron (UTC). Supported expressions use a fixed numeric minute and either a fixed hour, * or */N, followed by * * *. Different jobs must use distinct expressions. Run:
+Copy env/.env.cron.example to env/.env.cron if absent. Edit the five *_SCHEDULE expressions in env/.env.cron (UTC). Supported expressions use a fixed numeric minute and either a fixed hour, * or */N, followed by * * *. Different jobs must use distinct expressions. Run:
 
 ```powershell
 python scripts/generate_cron_workflow.py
@@ -73,7 +73,7 @@ python scripts/generate_cron_workflow.py --check
 git diff -- .github/workflows/voicedocs-cron.yml
 ```
 
-Commit only the generated workflow and merge the reviewed change to main. Do not commit .env.cron. GitHub Actions cannot read local or Render dotenv schedule changes automatically. The example describes defaults, not necessarily a subsequently customized schedule. Default 330 runs per 30 days; at 2 billed minutes/run this is 660 minutes, excluding other workflows and longer requests. Configure a zero additional-spend budget with stop usage where supported; monitor actual usage. Do not enable a paid Render cron service. Keep scheduler variables false until approved.
+Commit only the generated workflow and merge the reviewed change to main. Do not commit env/.env.cron. GitHub Actions cannot read local or Render dotenv schedule changes automatically. The example describes defaults, not necessarily a subsequently customized schedule. Default 330 runs per 30 days; at 2 billed minutes/run this is 660 minutes, excluding other workflows and longer requests. Configure a zero additional-spend budget with stop usage where supported; monitor actual usage. Do not enable a paid Render cron service. Keep scheduler variables false until approved.
 
 ## Monitoring and rollback
 

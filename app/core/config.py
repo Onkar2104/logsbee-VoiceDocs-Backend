@@ -1,7 +1,8 @@
 from functools import lru_cache
-import os
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.env_paths import resolve_env_files
 
 
 class Settings(BaseSettings):
@@ -74,8 +75,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         # Process environment variables (Render) override both files.
-        env_file=(os.getenv("VOICEDOCS_ENV_FILE", ".env"),
-                  os.getenv("VOICEDOCS_CRON_ENV_FILE", ".env.cron")),
+        env_file=resolve_env_files(),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
