@@ -2,7 +2,7 @@
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
@@ -110,6 +110,13 @@ def backup_custom_template_after_commit(db, version_id):
 
 def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     """Process at most limit pending resources in each category. Never clear content."""
+    if not 1 <= limit <= 500:
+        raise ValueError("Limit must be between 1 and 500")
+    # Rotate global scheduled batches so a permanently failing oldest record
+    # cannot monopolize every batch. Keep user-triggered retries oldest-first.
+    def batch_order(*columns):
+        return (func.random(),) if automatic and owner_id is None else columns
+
     owners = select(GoogleDriveConnection.user_id)
     if automatic:
         owners = owners.outerjoin(UserSettings, UserSettings.user_id == GoogleDriveConnection.user_id).where(
@@ -124,7 +131,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         Document.content_expired_at.is_(None),
         Document.fallback_created_at.is_not(None),
         or_(Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None)),
-    ).order_by(Document.created_at, Document.id).limit(limit)).all()
+    ).order_by(*batch_order(Document.created_at, Document.id)).limit(limit)).all()
     jobs.extend((Document, rid, owner, ("content", "template_values_snapshot")) for rid, owner in documents)
     versions = db.execute(select(DocumentFormatVersion.id, Document.owner_user_id).join(
         Document, Document.id == DocumentFormatVersion.document_id).where(
@@ -132,7 +139,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
         DocumentFormatVersion.is_deleted.is_(False), DocumentFormatVersion.content_expired_at.is_(None),
         DocumentFormatVersion.fallback_created_at.is_not(None),
         or_(DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None)),
-    ).order_by(DocumentFormatVersion.created_at, DocumentFormatVersion.id).limit(limit)).all()
+    ).order_by(*batch_order(DocumentFormatVersion.created_at, DocumentFormatVersion.id)).limit(limit)).all()
     jobs.extend((DocumentFormatVersion, rid, owner, ("content_json", "content_html")) for rid, owner in versions)
     templates = db.execute(select(LegalTemplateVersion.id, LegalTemplate.created_by,
         LegalTemplateVersion.storage_owner_user_id).join(LegalTemplate).where(
@@ -141,7 +148,7 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
             LegalTemplateVersion.storage_owner_user_id.is_(None) & LegalTemplate.created_by.in_(eligible)),
         LegalTemplateVersion.fallback_created_at.is_not(None),
         or_(LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None)),
-    ).order_by(LegalTemplateVersion.created_at, LegalTemplateVersion.id).limit(limit)).all()
+    ).order_by(*batch_order(LegalTemplateVersion.created_at, LegalTemplateVersion.id)).limit(limit)).all()
     jobs.extend((LegalTemplateVersion, rid, storage_owner or creator, TemplateContentStorage.FIELDS)
                 for rid, creator, storage_owner in templates)
     audio_query = select(AudioRecording.id, AudioRecording.user_id).where(
@@ -150,19 +157,22 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
     )
     audio_query = audio_query.where(or_(AudioRecording.drive_file_id.is_(None),
                                         AudioRecording.backup_status != "backed_up"))
-    audio = db.execute(audio_query.order_by(AudioRecording.created_at, AudioRecording.id).limit(limit)).all()
+    audio = db.execute(audio_query.order_by(*batch_order(AudioRecording.created_at, AudioRecording.id)).limit(limit)).all()
     transcript_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
         AudioRecording.transcript_expired_at.is_(None), AudioRecording.transcript.is_not(None))
     transcript_query = transcript_query.where(or_(AudioRecording.transcript_sha256.is_(None),
                                                   AudioRecording.transcript_drive_file_id.is_(None)))
-    transcripts = db.execute(transcript_query.order_by(
-        AudioRecording.transcript_fallback_created_at, AudioRecording.id).limit(limit)).all()
+    transcripts = db.execute(transcript_query.order_by(*batch_order(
+        AudioRecording.transcript_fallback_created_at, AudioRecording.id)).limit(limit)).all()
     counts = {"backed_up": 0, "failed": 0, "total": len(jobs) + len(audio) + len(transcripts),
               "transcripts_backed_up": 0, "transcripts_failed": 0}
     for model, rid, owner, fields in jobs:
         try:
-            counts["backed_up" if stage(db, model, rid, owner, fields, verify_readback=True) else "failed"] += 1
+            ok = stage(db, model, rid, owner, fields, verify_readback=True)
+            counts["backed_up" if ok else "failed"] += 1
+            if not ok:
+                db.rollback()
         except Exception as exc:
             db.rollback()
             counts["failed"] += 1
