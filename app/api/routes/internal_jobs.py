@@ -38,7 +38,7 @@ def run_job(job: str, authorization: str = Header(default="")):
         try:
             if job == "trash-cleanup":
                 with SessionLocal() as db:
-                    result = DocumentService.purge_expired_trash(db)
+                    result = DocumentService.purge_expired_trash(db, dry_run=not settings.trash_cleanup_apply_enabled)
             elif job == "expire-content":
                 from app.services.content_retention_worker import expire_unbacked_content
                 with SessionLocal() as db:
