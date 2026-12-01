@@ -63,7 +63,14 @@ def test_process_uses_existing_publication_workflow(monkeypatch, apply):
     monkeypatch.setattr(bulk, "Publication", service)
     monkeypatch.setattr(bulk, "snapshot", lambda *a: {})
     monkeypatch.setattr(bulk, "fingerprint", lambda *a: "a" * 64)
-    result = bulk.process(MagicMock(), object(), manifest(item), apply=apply)
+    messages = []
+    result = bulk.process(MagicMock(), object(), manifest(item), apply=apply,
+                          progress=messages.append)
+    assert messages == [
+        f"{'Publication' if apply else 'Dry-run'}: 1 templates selected.",
+        "1/1 templates processed (100.0%) | "
+        + ("staged for publication (not committed)" if apply else "validated"),
+    ]
     assert result["ready"] == 1
     assert result["published"] == int(apply)
     assert service.submit.call_count == int(apply)
@@ -80,4 +87,25 @@ def test_changed_content_blocks_publication(monkeypatch):
     monkeypatch.setattr(bulk, "fingerprint", lambda *a: "b" * 64)
     with pytest.raises(ValueError, match="changed"):
         bulk.process(MagicMock(), object(), manifest(entry()), apply=True)
+    service.publish.assert_not_called()
+
+
+def test_progress_counts_already_published(monkeypatch):
+    service = MagicMock()
+    service.require_reviewer.return_value = (uuid4(), uuid4())
+    template = SimpleNamespace(template_kind="primary", status="published")
+    version = SimpleNamespace(published_at=object(), review_status="approved")
+    service._locked.return_value = (template, version, uuid4())
+    monkeypatch.setattr(bulk, "Publication", service)
+    monkeypatch.setattr(bulk, "snapshot", lambda *a: {})
+    monkeypatch.setattr(bulk, "fingerprint", lambda *a: "a" * 64)
+    messages = []
+    result = bulk.process(MagicMock(), object(), manifest(entry(), entry()),
+                          apply=True, progress=messages.append)
+    assert result == {"selected": 2, "ready": 0, "published": 0, "already_published": 2}
+    assert messages == [
+        "Publication: 2 templates selected.",
+        "1/2 templates processed (50.0%) | already published",
+        "2/2 templates processed (100.0%) | already published",
+    ]
     service.publish.assert_not_called()
