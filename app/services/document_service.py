@@ -698,15 +698,56 @@ class DocumentService:
         return {"items": items}
 
     @classmethod
-    def purge_expired_trash(cls, db: Session) -> dict:
-        now = datetime.now(timezone.utc)
-        cutoff = now - __import__("datetime").timedelta(days=30)
-        deleted_documents = deleted_audio = deleted_versions = 0
+    def purge_expired_trash(cls, db: Session, *, dry_run: bool = True, now=None) -> dict:
+        """Preview expired Trash by default; apply only with all three CRON gates."""
+        from app.core.config import settings
+        from datetime import timedelta
+
+        if not dry_run and not (settings.cron_enabled and settings.cron_trash_cleanup_enabled
+                                and settings.trash_cleanup_apply_enabled):
+            raise RuntimeError("Permanent scheduled Trash cleanup is disabled.")
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=30)
         documents = db.query(Document).filter(
             Document.is_deleted.is_(True), Document.deleted_at <= cutoff,
             Document.is_primary_case_document.is_(False)
-        ).all()
-        for document in documents:
+        )
+        versions = db.query(DocumentFormatVersion).join(
+            Document, Document.id == DocumentFormatVersion.document_id
+        ).filter(
+            DocumentFormatVersion.is_deleted.is_(True),
+            DocumentFormatVersion.deleted_at <= cutoff,
+            Document.is_deleted.is_(False),
+        )
+        audio = db.query(AudioRecording).filter(
+            AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
+        )
+        if dry_run:
+            # Linked versions and recordings are also removed with a purged document.
+            # Exclude those audio rows from the separate count to avoid double counting.
+            parent_ids = documents.with_entities(Document.id)
+            linked_versions = db.query(DocumentFormatVersion).filter(
+                DocumentFormatVersion.document_id.in_(parent_ids)).count()
+            linked_audio = db.query(AudioRecording).filter(
+                AudioRecording.document_id.in_(parent_ids)).count()
+            from sqlalchemy import or_
+            standalone_audio = audio.filter(or_(
+                AudioRecording.document_id.is_(None),
+                AudioRecording.document_id.not_in(parent_ids)
+            )).count()
+            return {"dry_run": True, "retention_days": 30,
+                    "candidates": {"documents": documents.count(),
+                                   "versions": versions.count(),
+                                   "audio": standalone_audio,
+                                   "linked_versions": linked_versions,
+                                   "linked_audio": linked_audio}}
+
+        deleted_documents = deleted_audio = deleted_versions = 0
+        # Fetch each candidate again after prior commits; do not act on a stale
+        # preloaded ORM object or a row that no longer satisfies the cutoff.
+        for (document_id,) in documents.with_entities(Document.id).all():
+            document = documents.filter(Document.id == document_id).first()
+            if document is None:
+                continue
             failures = cls._delete_document_drive_backups(db, document)
             if failures:
                 continue
@@ -717,14 +758,10 @@ class DocumentService:
             db.commit()
             deleted_documents += 1
 
-        versions = db.query(DocumentFormatVersion).join(
-            Document, Document.id == DocumentFormatVersion.document_id
-        ).filter(
-            DocumentFormatVersion.is_deleted.is_(True),
-            DocumentFormatVersion.deleted_at <= cutoff,
-            Document.is_deleted.is_(False),
-        ).all()
-        for version in versions:
+        for (version_id,) in versions.with_entities(DocumentFormatVersion.id).all():
+            version = versions.filter(DocumentFormatVersion.id == version_id).first()
+            if version is None:
+                continue
             document = db.get(Document, version.document_id)
             try:
                 for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
@@ -735,19 +772,20 @@ class DocumentService:
             db.commit()
             deleted_versions += 1
 
-        audio_items = db.query(AudioRecording).filter(
-            AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
-        ).all()
-        for audio in audio_items:
+        for (audio_id,) in audio.with_entities(AudioRecording.id).all():
+            item = audio.filter(AudioRecording.id == audio_id).first()
+            if item is None:
+                continue
             try:
-                for file_id in set(filter(None, (audio.drive_file_id, audio.transcript_drive_file_id))):
-                    GoogleDriveService.delete_drive_file(db, str(audio.user_id), file_id)
+                for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
+                    GoogleDriveService.delete_drive_file(db, str(item.user_id), file_id)
             except HTTPException:
                 continue
-            db.delete(audio)
+            db.delete(item)
             db.commit()
             deleted_audio += 1
-        return {"documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions}
+        return {"dry_run": False, "retention_days": 30,
+                "documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions}
 
     @classmethod
     def share(cls, db: Session, document_id: uuid.UUID, target_user_id: uuid.UUID, user, access_token: str):
