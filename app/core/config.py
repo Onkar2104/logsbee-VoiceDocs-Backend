@@ -73,7 +73,9 @@ class Settings(BaseSettings):
     indicconformer_device: str
 
     model_config = SettingsConfigDict(
-        env_file=os.getenv("VOICEDOCS_ENV_FILE", ".env"),
+        # Process environment variables (Render) override both files.
+        env_file=(os.getenv("VOICEDOCS_ENV_FILE", ".env"),
+                  os.getenv("VOICEDOCS_CRON_ENV_FILE", ".env.cron")),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
