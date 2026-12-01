@@ -223,3 +223,9 @@ __marimo__/
 .env.production
 .env.prod
 .venv-prod/
+
+# Private CRON dotenv files (never commit real secrets)
+.env.cron
+.env.cron.*
+.env.*.cron
+!.env.cron.example

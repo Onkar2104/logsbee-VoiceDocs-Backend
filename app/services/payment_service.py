@@ -1,4 +1,5 @@
 from decimal import Decimal
+from uuid import uuid4
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
@@ -35,10 +36,12 @@ class PaymentService:
             if case.is_archived:
                 raise HTTPException(409, "Case is archived.")
         rows = PaymentScheduleService.initial_rows(data)
-        fee = FeeAgreement(account_id=account_id, created_by=actor, **data.model_dump(exclude={"custom_installments"}))
+        fee = FeeAgreement(account_id=account_id, created_by=actor, **data.model_dump(exclude={"custom_installments", "apply_available_credit"}))
         db.add(fee)
         db.flush()
         PaymentScheduleService.add_initial(db, fee, rows)
+        if data.apply_available_credit:
+            cls.apply_new_charge_credit(db, user, account_id, actor, client.id, fee.agreed_amount, fee_agreement_id=fee.id)
         if commit:
             db.commit()
         else:
@@ -92,11 +95,44 @@ class PaymentService:
                 raise HTTPException(409, "Case is archived.")
         if data.expense_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
             raise HTTPException(422, "Expense date cannot be in the future.")
-        expense = ClientExpense(account_id=account_id, created_by=actor, **data.model_dump())
+        expense = ClientExpense(account_id=account_id, created_by=actor, **data.model_dump(exclude={"apply_available_credit"}))
         db.add(expense)
+        db.flush()
+        if data.apply_available_credit and expense.is_billable:
+            cls.apply_new_charge_credit(db, user, account_id, actor, client.id, expense.amount, expense_id=expense.id)
         db.commit()
         db.refresh(expense)
         return expense
+
+    @classmethod
+    def apply_new_charge_credit(cls, db, user, account_id, actor, client_id, amount, **target):
+        # Caller holds the client row lock; charge and allocations commit together.
+        PaymentAccessService.require_admin(user, "payments.record")
+        from app.models.payment_credit import PaymentCreditEvent
+        from app.schemas.payment import AllocationCreate
+        if amount <= ZERO:
+            return
+        transactions = db.query(PaymentTransaction).filter_by(
+            account_id=account_id, client_id=client_id, reversed_at=None
+        ).order_by(PaymentTransaction.payment_date, PaymentTransaction.id).all()
+        for tx in transactions:
+            used = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(
+                account_id=account_id, client_id=client_id, transaction_id=tx.id
+            ).scalar()
+            applied = min(amount, max(ZERO, tx.amount-used))
+            if applied <= ZERO:
+                continue
+            allocation = AllocationCreate(amount=applied, **target)
+            cls.validate_allocations(db, account_id, client_id, [allocation])
+            db.add(PaymentAllocation(account_id=account_id, client_id=client_id, transaction_id=tx.id, **allocation.model_dump()))
+            db.add(PaymentCreditEvent(account_id=account_id, client_id=client_id, transaction_id=tx.id,
+                request_key=str(uuid4()), actor_id=actor, amount=applied,
+                details=[{"fee_agreement_id":str(allocation.fee_agreement_id) if allocation.fee_agreement_id else None,
+                          "expense_id":str(allocation.expense_id) if allocation.expense_id else None,"amount":str(applied)}]))
+            db.flush()
+            amount -= applied
+            if amount == ZERO:
+                break
 
     @classmethod
     def reverse(cls, db, user, transaction_id, reason):

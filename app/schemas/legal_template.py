@@ -161,6 +161,10 @@ class TemplateVersionResponse(BaseModel):
     analysis_status: Literal["pending", "completed", "failed"] = "pending"
     activated_at: datetime | None = None
     analyzed_at: datetime | None = None
+    storage_status: str | None = None
+    retention_expires_at: datetime | None = None
+    fallback_created_at: datetime | None = None
+    content_expired_at: datetime | None = None
     created_at: datetime
 
 

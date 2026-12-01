@@ -55,6 +55,16 @@ def _lock_document_for_version_write(db: Session, document):
     return locked
 
 
+def _stage_version_content(db, document, version):
+    from app.services.content_backup_worker import stage
+    try:
+        return stage(db, DocumentFormatVersion, version.id, document.owner_user_id,
+                     ("content_json", "content_html"), verify_readback=True)
+    except HTTPException:
+        db.rollback()
+        return False
+
+
 @router.post("/{document_id}/export/docx")
 def export_document_docx(
     document_id: uuid.UUID,
@@ -194,10 +204,18 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         additional_legal_details=clean_legal_draft_details,
         template_improvement=template_improvement,
     )
-    if images:
+    formatting_fallback = False
+    if template_improvement:
+        html, formatting_fallback = DocumentFormattingService.render_template_layout(
+            original_source, structured, html, images)
+        # Store the actual resulting visible content, not an unused AI plan.
+        _, visible = sanitize_editor_html(html)
+        structured = {"blocks": [{"type": "paragraph", "text": visible}]}
+    elif images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
     _require_format_edit_access(db, document, user)
+    DocumentService._with_content(db, document)
     if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
         raise HTTPException(409, "Document changed during AI processing. Please try again.")
     if template_improvement:
@@ -217,7 +235,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
             "formatting_mode": "legal",
             "drafting_mode": drafting_mode,
             "document_mode": document_mode,
-            "source": "template_improvement" if template_improvement else "ai_format",
+            "source": ("template_local_format" if formatting_fallback else "template_improvement") if template_improvement else "ai_format",
+            "formatting_method": "local" if formatting_fallback else "ai",
             **legal_context,
         } if legal_context else {
             "formatting_mode": "general",
@@ -232,8 +251,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     document.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(version)
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
             version.drive_file_id = remote.get("id")
@@ -245,12 +263,15 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         except HTTPException:
             db.rollback()
             version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version.id).first()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {
         "id": version.id,
         "version_number": version.version_number,
         "content_json": version.content_json,
         "content_html": version.content_html,
         "legal_metadata": version.legal_metadata,
+        "formatting_method": "local" if formatting_fallback else "ai",
         "backup_status": version.backup_status,
         "created_at": version.created_at,
     }
@@ -293,8 +314,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
     document.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(version)
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
             version.drive_file_id = remote.get("id")
@@ -305,6 +325,8 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
         except HTTPException:
             db.rollback()
             version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version.id).first()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at}
 
 @router.put("/{document_id}/versions/{version_id}")
@@ -315,12 +337,17 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id, DocumentFormatVersion.is_deleted.is_(False)).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     if (version.legal_metadata or {}).get("source") == "pre_template_refresh":
         raise HTTPException(409, "Preserved content is read-only. Save a new version instead.")
     try:
         html, plain_text = sanitize_editor_html(payload.get("content_html"))
     except (AttributeError, TypeError):
         raise HTTPException(status_code=422, detail="A valid formatted document is required.")
+    version.canonical_content_sha256 = None
+    if version.fallback_created_at is None:
+        version.fallback_created_at = datetime.now(timezone.utc)
     version.content_json = {"blocks": [{"type": "paragraph", "text": plain_text}]}
     version.content_html = html
     version.legal_metadata = (
@@ -339,8 +366,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     db.commit()
     db.refresh(version)
 
-    preferences = db.query(UserSettings).filter(UserSettings.user_id == document.owner_user_id).first()
-    if preferences is None or preferences.automatic_backup_enabled:
+    if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
             if version.drive_file_id:
                 remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", html)
@@ -358,6 +384,8 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
                 DocumentFormatVersion.document_id == document.id,
             ).first()
     db.refresh(version)
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at, "updated_at": version.updated_at}
 
 @router.post("/{document_id}/versions/{version_id}/backup")
@@ -365,14 +393,24 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
     document = DocumentService._get_visible_document(db, document_id, user)
     if not DocumentService._can_manage(document, user):
         raise HTTPException(status_code=403, detail="Only the document owner or Account Admin can back up this formatted version.")
-    version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id).first()
+    version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version_id, DocumentFormatVersion.document_id == document.id, DocumentFormatVersion.is_deleted.is_(False)).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
+    content_html = version.content_html
+    if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
+        from app.services.drive_content_storage import DriveContentStorage
+        payload = DriveContentStorage.download(db, document.owner_user_id,
+            version.canonical_drive_file_id, version.canonical_content_sha256)
+        if not isinstance(payload, dict) or not isinstance(payload.get("content_html"), str):
+            raise HTTPException(502, "Invalid canonical formatted content.")
+        content_html = payload["content_html"]
     try:
         if version.drive_file_id:
-            remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", version.content_html)
+            remote = GoogleDriveService.update_drive_document(db, str(document.owner_user_id), version.drive_file_id, f"{document.title} - Formatted v{version.version_number}", content_html)
         else:
-            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
+            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, content_html)
     except HTTPException as exc:
         raise HTTPException(status_code=502, detail="Google Drive is unavailable. The formatted version remains safely stored in VoiceDocs.") from exc
     version.drive_file_id = remote.get("id")
@@ -380,6 +418,8 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
     version.backup_status = "backed_up"
     version.last_backup_at = datetime.now(timezone.utc)
     db.commit()
+    if version.backup_status == "backed_up" and not version.canonical_content_sha256:
+        _stage_version_content(db, document, version)
     return {"backup_status": version.backup_status, "drive_web_view_link": version.drive_web_view_link}
 
 @router.get("/{document_id}/versions")
@@ -389,11 +429,13 @@ def list_document_versions(document_id: uuid.UUID, db: Session = Depends(get_db)
         DocumentFormatVersion.document_id == document.id,
         DocumentFormatVersion.is_deleted.is_(False),
     ).order_by(DocumentFormatVersion.version_number.desc()).all()
+    from app.services.content_storage_status import storage_fields
     return {
         "active_version_id": document.active_format_version_id,
         "items": [{
             "id": item.id,
             "version_number": item.version_number,
+            **storage_fields(item),
             "version_source": (item.legal_metadata or {}).get("source", "legacy"),
             "backup_status": item.backup_status,
             "created_at": item.created_at,
@@ -412,11 +454,25 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
     ).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
+    content_json, content_html = version.content_json, version.content_html
+    if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
+        from app.services.drive_content_storage import DriveContentStorage
+        payload = DriveContentStorage.download(
+            db, document.owner_user_id, version.canonical_drive_file_id,
+            version.canonical_content_sha256,
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("content_json"), dict) or not isinstance(payload.get("content_html"), str):
+            raise HTTPException(502, "Invalid canonical formatted content.")
+        content_json, content_html = payload["content_json"], payload["content_html"]
+    from app.services.content_storage_status import storage_fields
     return {
+        **storage_fields(version),
         "id": version.id,
         "version_number": version.version_number,
-        "content_json": version.content_json,
-        "content_html": version.content_html,
+        "content_json": content_json,
+        "content_html": content_html,
         "legal_metadata": version.legal_metadata,
         "backup_status": version.backup_status,
         "created_at": version.created_at,
@@ -435,6 +491,8 @@ def set_active_document_version(document_id: uuid.UUID, version_id: uuid.UUID, d
     ).first()
     if version is None:
         raise HTTPException(status_code=404, detail="Formatted version not found.")
+    if version.content_expired_at is not None:
+        raise HTTPException(410, "Formatted version content has expired.")
     document.active_format_version_id = version.id
     document.updated_by = uuid.UUID(user.id)
     document.updated_at = datetime.now(timezone.utc)
@@ -548,7 +606,8 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
         from app.repositories.document_repository import DocumentRepository
         share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
         can_edit = bool(share and share.edit_request_status == "approved")
-    response = DocumentResponse.model_validate(document)
+    from app.services.content_storage_status import storage_fields
+    response = DocumentResponse.model_validate(document).model_copy(update=storage_fields(document))
     from app.services.case_service import CaseService
     from app.services.client_service import ClientService
 

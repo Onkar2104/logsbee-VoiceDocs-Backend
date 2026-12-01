@@ -69,11 +69,11 @@ class DocumentService:
             for permission in ("cases.create", "cases.view"):
                 ClientService.get_visible(db, user, data.client_id, permission)
         remote = None
-        if cls._automatic_backup_enabled(db, uuid.UUID(user.id)):
-            try:
-                remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
-            except HTTPException:
-                remote = None
+        try:
+            remote = GoogleDriveService.upload_document(db, user.id, str(document_id), title, data.content)
+        except HTTPException:
+            db.rollback()
+            remote = None
         # Drive helpers may commit; revalidate under a parent lock before saving.
         DocumentAssociationService.validate(db, user, data.client_id, data.case_id, lock=True)
         case_id = data.case_id
@@ -109,6 +109,8 @@ class DocumentService:
             db.add(document)
             db.commit()
             db.refresh(document)
+            if remote:
+                cls._backup_canonical_content(db, document)
             return cls._with_content(db, document)
         except Exception:
             db.rollback()
@@ -190,8 +192,10 @@ class DocumentService:
         from app.integrations.logsbee.client import logsbee_client
         results = []
         member_cache = {}
+        from app.services.content_storage_status import storage_fields
         for document in documents:
             item = {
+                **storage_fields(document),
                 "id": document.id,
                 "title": document.title,
                 "content": document.content,
@@ -263,11 +267,58 @@ class DocumentService:
         )
         return {"shared_by_me_count": shared_by_me_count}
 
+    @staticmethod
+    def _backup_canonical_content(db: Session, document: Document) -> bool:
+        from app.services.drive_content_storage import DriveContentStorage
+        if document.content_expired_at is not None:
+            return False
+        document_id = document.id
+        snapshot = document.content
+        values_snapshot = document.template_values_snapshot
+        owner_id = document.owner_user_id
+        fallback_age = document.fallback_created_at
+        if fallback_age is None:
+            return bool(document.canonical_drive_file_id and document.canonical_content_sha256)
+        try:
+            remote = DriveContentStorage.upload(
+                db, document.owner_user_id, document_id,
+                {"schema_version": 1, "content": snapshot, "template_values_snapshot": values_snapshot},
+            )
+        except HTTPException:
+            return False
+        document = db.query(Document).filter(Document.id == document_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
+        if (document is None or document.content_expired_at is not None
+                or document.owner_user_id != owner_id or document.fallback_created_at != fallback_age
+                or document.content != snapshot or document.template_values_snapshot != values_snapshot):
+            db.rollback()
+            return False
+        document.canonical_drive_file_id = remote["file_id"]
+        document.canonical_content_sha256 = remote["sha256"]
+        db.commit()
+        return True
+
     @classmethod
     def _with_content(cls, db: Session, document: Document) -> Document:
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content expired after 15 days without backup.")
         # Database content is canonical. Fetch from Drive only for legacy records
         # created before database fallback storage was introduced.
-        if not document.content and document.drive_file_id:
+        if document.canonical_drive_file_id and document.canonical_content_sha256 and document.fallback_created_at is None:
+            from app.services.drive_content_storage import DriveContentStorage
+            from sqlalchemy.orm.attributes import set_committed_value
+            payload = DriveContentStorage.download(
+                db, document.owner_user_id, document.canonical_drive_file_id,
+                document.canonical_content_sha256,
+            )
+            if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
+                raise HTTPException(502, "Invalid canonical document content.")
+            set_committed_value(document, "content", payload["content"])
+            if "template_values_snapshot" in payload:
+                snapshot = payload["template_values_snapshot"]
+                if snapshot is not None and not isinstance(snapshot, str):
+                    raise HTTPException(502, "Invalid canonical document field snapshot.")
+                set_committed_value(document, "template_values_snapshot", snapshot)
+        elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id and document.fallback_created_at is None:
             try:
                 document.content = GoogleDriveService.download_document(
                     db, str(document.owner_user_id), document.drive_file_id
@@ -289,6 +340,8 @@ class DocumentService:
         document = cls._get_visible_document(db, document_id, user)
         if not cls._can_manage(document, user):
             raise HTTPException(status_code=403, detail="Only the owner or Account Admin can back up this document.")
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content has expired.")
         if document.backup_status != "backed_up":
             # Hydrate legacy Drive-only records before attempting an update.
             original_content = cls._with_content(db, document).content
@@ -317,8 +370,12 @@ class DocumentService:
             document.backup_status = "backed_up"
             document.last_backup_at = datetime.now(timezone.utc)
             db.commit()
+        if not document.canonical_content_sha256:
+            cls._backup_canonical_content(db, document)
         audio_items = db.query(AudioRecording).filter(
             AudioRecording.document_id == document.id,
+            AudioRecording.is_deleted.is_(False),
+            AudioRecording.file_data.isnot(None),
             AudioRecording.backup_status != "backed_up",
         ).all()
         audio_backed_up = 0
@@ -356,6 +413,8 @@ class DocumentService:
             share = DocumentRepository.get_share(db, document.id, uuid.UUID(user.id))
             if share is None or share.edit_request_status != "approved":
                 raise HTTPException(status_code=403, detail="Edit access has not been approved.")
+        if document.content_expired_at is not None:
+            raise HTTPException(410, "Document content has expired.")
         changes = data.model_dump(exclude_unset=True)
         metadata_fields = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
         if document.source_type == "template" and any(key in changes and changes[key] != getattr(document, key) for key in metadata_fields):
@@ -376,12 +435,23 @@ class DocumentService:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         title = changes.get("title", document.title)
         content = changes.get("content")
+        was_external = document.fallback_created_at is None
+        if was_external or content is None:
+            cls._with_content(db, document)
         if content is None:
-            content = cls._with_content(db, document).content
+            content = document.content
         for key in metadata_fields.intersection(changes):
             setattr(document, key, changes[key])
         document.title = title
+        if document.content != content or document.fallback_created_at is None:
+            document.canonical_content_sha256 = None
+            if document.fallback_created_at is None:
+                document.fallback_created_at = datetime.now(timezone.utc)
         document.content = content
+        if was_external:
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(document, "content")
+            flag_modified(document, "template_values_snapshot")
         document.backup_status = "not_backed_up"
         document.updated_by = uuid.UUID(user.id)
         document.updated_at = datetime.now(timezone.utc)
@@ -391,7 +461,7 @@ class DocumentService:
         DocumentRepository.commit(db)
         db.refresh(document)
 
-        if cls._automatic_backup_enabled(db, document.owner_user_id):
+        if GoogleDriveService.connection(db, str(document.owner_user_id)):
             try:
                 if document.drive_file_id:
                     remote = GoogleDriveService.update_drive_document(
@@ -408,17 +478,20 @@ class DocumentService:
                     document.last_backup_at = datetime.now(timezone.utc)
                     DocumentRepository.commit(db)
                     db.refresh(document)
+                    cls._backup_canonical_content(db, document)
             except HTTPException:
                 db.rollback()
                 document = DocumentRepository.get_active_by_id(db, document_id)
         return cls._with_content(db, document)
 
     @classmethod
-    def _get_account_document(cls, db: Session, document_id: uuid.UUID, user, include_deleted: bool = False):
+    def _get_account_document(cls, db: Session, document_id: uuid.UUID, user, include_deleted: bool = False, *, lock: bool = False):
         account_id = cls._require_account(user)
         query = db.query(Document).filter(Document.id == document_id, Document.account_id == account_id)
         if not include_deleted:
             query = query.filter(Document.is_deleted.is_(False))
+        if lock:
+            query = query.populate_existing().with_for_update()
         document = query.first()
         if document is None:
             raise HTTPException(status_code=404, detail="Document not found.")
@@ -428,29 +501,34 @@ class DocumentService:
 
     @classmethod
     def _delete_document_drive_backups(cls, db: Session, document: Document) -> list[str]:
-        """Delete linked Drive files, retaining failed IDs for a safe retry."""
+        """Delete linked Drive files under the caller's parent lock; caller commits."""
         failures = []
         versions = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.document_id == document.id
-        ).all()
-        recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).all()
-        targets = [(document, document.drive_file_id)]
-        targets.extend((version, version.drive_file_id) for version in versions)
-        targets.extend((recording, recording.drive_file_id) for recording in recordings)
-        for row, file_id in targets:
+        ).order_by(DocumentFormatVersion.id).populate_existing().with_for_update().all()
+        recordings = db.query(AudioRecording).filter(AudioRecording.document_id == document.id).order_by(AudioRecording.id).populate_existing().with_for_update().all()
+        targets = [(row, field) for row in [document, *versions]
+                   for field in ("drive_file_id", "canonical_drive_file_id")]
+        targets.extend((recording, field) for recording in recordings
+                       for field in ("drive_file_id", "transcript_drive_file_id"))
+        for row, field in targets:
+            file_id = getattr(row, field)
             if not file_id:
                 continue
             owner_id = str(document.owner_user_id) if row is document or isinstance(row, DocumentFormatVersion) else str(row.user_id)
             try:
                 GoogleDriveService.delete_drive_file(db, owner_id, file_id)
-                row.drive_file_id = None
-                if hasattr(row, "drive_web_view_link"):
+                setattr(row, field, None)
+                if field == "canonical_drive_file_id":
+                    row.canonical_content_sha256 = None
+                elif field == "transcript_drive_file_id":
+                    row.transcript_sha256 = None
+                elif hasattr(row, "drive_web_view_link"):
                     row.drive_web_view_link = None
-                if hasattr(row, "backup_status"):
+                if field != "transcript_drive_file_id" and hasattr(row, "backup_status"):
                     row.backup_status = "not_backed_up"
             except HTTPException:
                 failures.append(file_id)
-        db.commit()
         return failures
 
     @classmethod
@@ -490,7 +568,7 @@ class DocumentService:
 
     @classmethod
     def restore_document(cls, db: Session, document_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user, include_deleted=True)
+        document = cls._get_account_document(db, document_id, user, include_deleted=True, lock=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Document is not in Trash.")
         deleted_at = document.deleted_at.replace(tzinfo=timezone.utc) if document.deleted_at and document.deleted_at.tzinfo is None else document.deleted_at
@@ -505,13 +583,14 @@ class DocumentService:
 
     @classmethod
     def permanently_delete_document(cls, db: Session, document_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user, include_deleted=True)
+        document = cls._get_account_document(db, document_id, user, include_deleted=True, lock=True)
         if not document.is_deleted:
             raise HTTPException(status_code=409, detail="Move the document to Trash before permanently deleting it.")
         if document.is_primary_case_document:
             raise HTTPException(409, "Primary case documents cannot be permanently deleted.")
         failures = cls._delete_document_drive_backups(db, document)
         if failures:
+            db.commit()  # Persist completed remote deletions for a later retry.
             raise HTTPException(status_code=502, detail=f"{len(failures)} Google Drive backup(s) could not be deleted. Retry permanent deletion after reconnecting Google Drive.")
         db.query(AudioRecording).filter(AudioRecording.document_id == document.id).delete(synchronize_session=False)
         document.active_format_version_id = None
@@ -551,6 +630,7 @@ class DocumentService:
                 DocumentFormatVersion.document_id == document.id,
                 DocumentFormatVersion.is_deleted.is_(False),
                 DocumentFormatVersion.id != version.id,
+                DocumentFormatVersion.content_expired_at.is_(None),
             ).order_by(DocumentFormatVersion.version_number.desc()).first()
             document.active_format_version_id = replacement.id if replacement else None
         db.commit()
@@ -558,12 +638,12 @@ class DocumentService:
 
     @classmethod
     def restore_version(cls, db: Session, document_id: uuid.UUID, version_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user)
+        document = cls._get_account_document(db, document_id, user, lock=True)
         version = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.id == version_id,
             DocumentFormatVersion.document_id == document.id,
             DocumentFormatVersion.is_deleted.is_(True),
-        ).first()
+        ).populate_existing().with_for_update().first()
         if version is None:
             raise HTTPException(status_code=404, detail="Deleted formatted version not found.")
         deleted_at = version.deleted_at.replace(tzinfo=timezone.utc) if version.deleted_at and version.deleted_at.tzinfo is None else version.deleted_at
@@ -578,16 +658,16 @@ class DocumentService:
 
     @classmethod
     def permanently_delete_version(cls, db: Session, document_id: uuid.UUID, version_id: uuid.UUID, user):
-        document = cls._get_account_document(db, document_id, user)
+        document = cls._get_account_document(db, document_id, user, lock=True)
         version = db.query(DocumentFormatVersion).filter(
             DocumentFormatVersion.id == version_id,
             DocumentFormatVersion.document_id == document.id,
             DocumentFormatVersion.is_deleted.is_(True),
-        ).first()
+        ).populate_existing().with_for_update().first()
         if version is None:
             raise HTTPException(status_code=404, detail="Deleted formatted version not found.")
-        if version.drive_file_id:
-            GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), version.drive_file_id)
+        for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
+            GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), file_id)
         db.delete(version)
         db.commit()
         return {"message": "Formatted version permanently deleted."}
@@ -620,17 +700,80 @@ class DocumentService:
         return {"items": items}
 
     @classmethod
-    def purge_expired_trash(cls, db: Session) -> dict:
-        now = datetime.now(timezone.utc)
-        cutoff = now - __import__("datetime").timedelta(days=30)
-        deleted_documents = deleted_audio = deleted_versions = 0
+    def purge_expired_trash(cls, db: Session, *, dry_run: bool = True, now=None) -> dict:
+        """Preview expired Trash by default; apply only with all three CRON gates."""
+        from app.core.config import settings
+        from datetime import timedelta
+
+        if not dry_run and not (settings.cron_enabled and settings.cron_trash_cleanup_enabled
+                                and settings.trash_cleanup_apply_enabled):
+            raise RuntimeError("Permanent scheduled Trash cleanup is disabled.")
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=30)
         documents = db.query(Document).filter(
             Document.is_deleted.is_(True), Document.deleted_at <= cutoff,
             Document.is_primary_case_document.is_(False)
-        ).all()
-        for document in documents:
+        )
+        versions = db.query(DocumentFormatVersion).join(
+            Document, Document.id == DocumentFormatVersion.document_id
+        ).filter(
+            DocumentFormatVersion.is_deleted.is_(True),
+            DocumentFormatVersion.deleted_at <= cutoff,
+            Document.is_deleted.is_(False),
+        )
+        audio = db.query(AudioRecording).filter(
+            AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
+        )
+        # Do not purge audio independently when its parent is an expired Trash
+        # candidate. If parent cleanup is skipped or fails, leave its children
+        # for a later parent cleanup, matching the dry-run inventory.
+        from sqlalchemy import or_
+        parent_ids = documents.with_entities(Document.id)
+        audio = audio.filter(or_(
+            AudioRecording.document_id.is_(None),
+            AudioRecording.document_id.not_in(parent_ids)
+        ))
+        if dry_run:
+            linked_versions = db.query(DocumentFormatVersion).filter(
+                DocumentFormatVersion.document_id.in_(parent_ids)).count()
+            linked_audio = db.query(AudioRecording).filter(
+                AudioRecording.document_id.in_(parent_ids)).count()
+            standalone_audio = audio.count()
+            return {"dry_run": True, "retention_days": 30,
+                    "candidates": {"documents": documents.count(),
+                                   "versions": versions.count(),
+                                   "audio": standalone_audio,
+                                   "linked_versions": linked_versions,
+                                   "linked_audio": linked_audio}}
+
+        deleted_documents = deleted_audio = deleted_versions = failed = skipped = 0
+        # Snapshot IDs, then recheck eligibility while locking each row. Lock
+        # parents before versions; never hold a stale object across a commit.
+        for (document_id,) in documents.with_entities(Document.id).all():
+            document = documents.filter(Document.id == document_id).populate_existing().with_for_update(skip_locked=True).first()
+            if document is None:
+                skipped += 1
+                db.rollback()
+                continue
+            # Check child locks before contacting Drive. NOWAIT avoids a long
+            # wait (or a partial remote purge) during an in-flight child edit.
+            from sqlalchemy.exc import DBAPIError
+            try:
+                db.query(DocumentFormatVersion.id).filter(
+                    DocumentFormatVersion.document_id == document_id
+                ).order_by(DocumentFormatVersion.id).with_for_update(nowait=True).all()
+                db.query(AudioRecording.id).filter(
+                    AudioRecording.document_id == document_id
+                ).order_by(AudioRecording.id).with_for_update(nowait=True).all()
+            except DBAPIError as exc:
+                db.rollback()
+                if getattr(exc.orig, "sqlstate", None) != "55P03":
+                    raise
+                skipped += 1
+                continue
             failures = cls._delete_document_drive_backups(db, document)
             if failures:
+                failed += 1
+                db.commit()  # Preserve successful remote deletions, keep the row.
                 continue
             db.query(AudioRecording).filter(AudioRecording.document_id == document.id).delete(synchronize_session=False)
             document.active_format_version_id = None
@@ -639,37 +782,49 @@ class DocumentService:
             db.commit()
             deleted_documents += 1
 
-        versions = db.query(DocumentFormatVersion).join(
-            Document, Document.id == DocumentFormatVersion.document_id
-        ).filter(
-            DocumentFormatVersion.is_deleted.is_(True),
-            DocumentFormatVersion.deleted_at <= cutoff,
-            Document.is_deleted.is_(False),
-        ).all()
-        for version in versions:
-            document = db.get(Document, version.document_id)
-            if version.drive_file_id:
-                try:
-                    GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), version.drive_file_id)
-                except HTTPException:
-                    continue
+        for version_id, document_id in versions.with_entities(DocumentFormatVersion.id, DocumentFormatVersion.document_id).all():
+            document = db.query(Document).filter(
+                Document.id == document_id, Document.is_deleted.is_(False)
+            ).populate_existing().with_for_update(skip_locked=True).first()
+            if document is None:
+                skipped += 1
+                db.rollback()
+                continue
+            version = versions.filter(DocumentFormatVersion.id == version_id).populate_existing().with_for_update(of=DocumentFormatVersion, skip_locked=True).first()
+            if version is None:
+                skipped += 1
+                db.rollback()
+                continue
+            try:
+                for file_id in set(filter(None, (version.drive_file_id, version.canonical_drive_file_id))):
+                    GoogleDriveService.delete_drive_file(db, str(document.owner_user_id), file_id)
+            except HTTPException:
+                failed += 1
+                db.rollback()
+                continue
             db.delete(version)
             db.commit()
             deleted_versions += 1
 
-        audio_items = db.query(AudioRecording).filter(
-            AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
-        ).all()
-        for audio in audio_items:
-            if audio.drive_file_id:
-                try:
-                    GoogleDriveService.delete_drive_file(db, str(audio.user_id), audio.drive_file_id)
-                except HTTPException:
-                    continue
-            db.delete(audio)
+        for (audio_id,) in audio.with_entities(AudioRecording.id).all():
+            item = audio.filter(AudioRecording.id == audio_id).populate_existing().with_for_update(skip_locked=True).first()
+            if item is None:
+                skipped += 1
+                db.rollback()
+                continue
+            try:
+                for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
+                    GoogleDriveService.delete_drive_file(db, str(item.user_id), file_id)
+            except HTTPException:
+                failed += 1
+                db.rollback()
+                continue
+            db.delete(item)
             db.commit()
             deleted_audio += 1
-        return {"documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions}
+        return {"dry_run": False, "retention_days": 30,
+                "documents": deleted_documents, "audio": deleted_audio, "versions": deleted_versions,
+                "failed": failed, "skipped": skipped}
 
     @classmethod
     def share(cls, db: Session, document_id: uuid.UUID, target_user_id: uuid.UUID, user, access_token: str):

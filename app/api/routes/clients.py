@@ -91,3 +91,29 @@ def client_summary(client_id: uuid.UUID, db: Session = Depends(get_db),
             raise
     result["documents"] = DocumentAssociationService.list(db, user, client_id, None, 1, 1)["pagination"]["total_records"]
     return result
+
+
+@router.get("/{client_id}/case-lawyers")
+def list_case_lawyers(client_id: uuid.UUID, page: int = Query(1, ge=1),
+                      page_size: int = Query(10, ge=1, le=100),
+                      db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    from app.models.client import CaseAssignment, ClientCase
+    client = ClientService.get_visible(db, user, client_id, "clients.assign")
+    _, user_id, admin = ClientService.require_permission(user, "clients.assign")
+    q = db.query(CaseAssignment, ClientCase).join(ClientCase,
+        (ClientCase.id == CaseAssignment.case_id) &
+        (ClientCase.account_id == CaseAssignment.account_id) &
+        (ClientCase.client_id == CaseAssignment.client_id)).filter(
+        CaseAssignment.account_id == client.account_id, CaseAssignment.client_id == client.id)
+    if not admin:
+        visible = db.query(CaseAssignment.case_id).filter_by(
+            account_id=client.account_id, client_id=client.id, user_id=user_id)
+        q = q.filter(ClientCase.id.in_(visible))
+    total = q.count()
+    rows = q.order_by(CaseAssignment.assigned_at.desc(), CaseAssignment.id.desc()).offset((page-1)*page_size).limit(page_size).all()
+    return {"items": [{"id": assignment.id, "user_id": assignment.user_id,
+                       "case_id": case.id, "case_title": case.case_title,
+                       "is_archived": case.is_archived} for assignment, case in rows],
+            "pagination": {"page": page, "page_size": page_size, "total_records": total,
+                           "total_pages": (total+page_size-1)//page_size,
+                           "has_next": page*page_size<total, "has_previous": page>1}}

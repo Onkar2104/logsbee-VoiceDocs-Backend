@@ -9,6 +9,7 @@ from app.repositories.legal_template_repository import LegalTemplateRepository a
 from app.schemas.legal_template import TemplateVersionCreate
 from app.services.legal_template_languages import normalize_language
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
 
 
 class LegalTemplateVersions:
@@ -67,7 +68,7 @@ class LegalTemplateVersions:
         version = LegalTemplateVersion(
             id=uuid4(), template_id=template.id, version_number=(latest or 0) + 1,
             language_code=language, content_html=data.content_html,
-            field_schema=schema, review_status="draft")
+            field_schema=schema, review_status="draft", storage_owner_user_id=template.created_by)
         db.add(version)
         db.flush()
         return version
@@ -81,6 +82,8 @@ class LegalTemplateVersions:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        if version.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if (version.review_status != "draft" or version.activated_at is not None
                 or version.published_at is not None):
             raise HTTPException(409, "Only draft versions can be edited.")
@@ -89,6 +92,7 @@ class LegalTemplateVersions:
         language, schema = cls._validated(data)
         if language != version.language_code:
             raise HTTPException(422, "Create a new version for a different language.")
+        TemplateContentStorage.reopen_for_write(db, template, version)
         version.content_html = data.content_html
         version.field_schema = schema
         version.reviewed_by = None

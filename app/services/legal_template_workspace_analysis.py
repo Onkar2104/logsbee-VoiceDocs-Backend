@@ -5,12 +5,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models.client import utc_now
-from app.models.legal_template import LegalTemplateVersion
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_activation import LegalTemplateActivation
 from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
+from app.services.content_backup_worker import backup_custom_template_after_commit
 
 
 class WorkspaceAnalysis:
@@ -23,10 +25,13 @@ class WorkspaceAnalysis:
         ).with_for_update().execution_options(populate_existing=True))
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        if version.content_expired_at is not None:
+            raise HTTPException(410, "Template content has expired.")
         if (template.status == "archived" or (version.activated_at is not None and not allow_activated)
                 or version.published_at is not None or version.review_status != "draft"
                 or version.original_content_html is None):
             raise HTTPException(409, "Template workspace draft is not editable.")
+        TemplateContentStorage.hydrate(db, template, version)
         return version
 
     @staticmethod
@@ -44,6 +49,7 @@ class WorkspaceAnalysis:
             result = {"version_id": version_id, "analysis_status": activated.analysis_status,
                       "activated": True}
             db.commit()
+            backup_custom_template_after_commit(db, version_id)
             return result
         except Exception:
             db.rollback()
@@ -58,6 +64,7 @@ class WorkspaceAnalysis:
         except Exception:
             db.rollback()
             raise
+        backup_custom_template_after_commit(db, version_id)
         return cls.analyze_saved(db, user, template_id, version_id)
 
     @classmethod
@@ -99,6 +106,8 @@ class WorkspaceAnalysis:
                 version.analyzed_at = None
                 status = "failed"
             else:
+                template = db.get(LegalTemplate, version.template_id)
+                TemplateContentStorage.reopen_for_write(db, template, version)
                 version.content_html = result["content_html"]
                 version.field_schema = result["field_schema"]
                 version.analysis_content_hash = digest
@@ -109,6 +118,7 @@ class WorkspaceAnalysis:
                 db.flush()
                 LegalTemplateActivation.activate(db, user, template_id, version_id)
             db.commit()
+            backup_custom_template_after_commit(db, version_id)
             return {"version_id": version_id, "analysis_status": status,
                     "activated": status == "completed"}
         except Exception:

@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -13,6 +14,10 @@ from app.models.user_settings import UserSettings
 from app.services.document_service import DocumentService
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.google_drive_service import GoogleDriveService
+from app.services.audio_transcript_storage import read_transcript, transcript_status
+from app.services.content_retention_notices import active_notices, generate_retention_notices
+from app.models.google_drive import ContentRetentionNotice
+from sqlalchemy import select, func, update
 
 router = APIRouter(tags=["Google Drive"])
 
@@ -49,6 +54,58 @@ def google_drive_callback(
         return RedirectResponse(f"{base_url}/?google_drive=error")
 
 
+@router.get("/google-drive/retention-notices")
+def list_retention_notices(
+    page: int = Query(1, ge=1, le=100000),
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    owner_id = GoogleDriveService._user_id(user.id)
+    query = active_notices(db, owner_id)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    unread = db.scalar(select(func.count()).select_from(
+        query.where(ContentRetentionNotice.read_at.is_(None)).subquery()))
+    rows = db.scalars(query.order_by(ContentRetentionNotice.created_at.desc(),
+        ContentRetentionNotice.id.desc()).offset((page - 1) * 10).limit(10)).all()
+    return {"items": [{"id": row.id, "resource_type": row.resource_type,
+        "resource_id": row.resource_id, "threshold": row.threshold,
+        "expires_at": row.fallback_started_at + timedelta(days=15),
+        "created_at": row.created_at, "read_at": row.read_at} for row in rows],
+        "unread": unread, "pagination": {"page": page, "page_size": 10,
+            "total_records": total, "has_next": page * 10 < total, "has_previous": page > 1}}
+
+
+@router.post("/google-drive/retention-notices/refresh")
+def refresh_retention_notices(db: Session = Depends(get_db),
+                             user: LogsbeeUserContext = Depends(get_current_user)):
+    return generate_retention_notices(db, owner_id=GoogleDriveService._user_id(user.id))
+
+
+@router.patch("/google-drive/retention-notices/read-all")
+def read_all_retention_notices(db: Session = Depends(get_db),
+                              user: LogsbeeUserContext = Depends(get_current_user)):
+    owner_id = GoogleDriveService._user_id(user.id)
+    result = db.execute(update(ContentRetentionNotice).where(
+        ContentRetentionNotice.user_id == owner_id, ContentRetentionNotice.read_at.is_(None)
+    ).values(read_at=datetime.now(timezone.utc)))
+    db.commit()
+    return {"updated": result.rowcount}
+
+
+@router.patch("/google-drive/retention-notices/{notice_id}/read")
+def read_retention_notice(notice_id: uuid.UUID, db: Session = Depends(get_db),
+                          user: LogsbeeUserContext = Depends(get_current_user)):
+    owner_id = GoogleDriveService._user_id(user.id)
+    row = db.scalar(select(ContentRetentionNotice).where(
+        ContentRetentionNotice.id == notice_id, ContentRetentionNotice.user_id == owner_id))
+    if row is None:
+        raise HTTPException(404, "Notification not found.")
+    if row.read_at is None:
+        row.read_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"id": notice_id, "read": True}
+
+
 @router.get("/google-drive/status")
 def google_drive_status(
     db: Session = Depends(get_db),
@@ -75,13 +132,34 @@ def disconnect_google_drive(
 
 @router.post("/google-drive/backup-pending")
 def backup_pending_files(
+    manual: bool = Query(default=False),
     db: Session = Depends(get_db),
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
-    """Resume all pending owner documents and audio when automatic backup is enabled."""
+    """Resume backups without overlapping another bulk backup or expiration job."""
+    from app.db.session import engine
+    from sqlalchemy import text
+    from app.api.routes.internal_jobs import LOCKS
+    with engine.connect() as lock:
+        key = LOCKS["backup"]
+        acquired = lock.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}).scalar()
+        if not acquired:
+            raise HTTPException(409, "A backup or retention job is already running. Retry shortly.")
+        try:
+            return _backup_pending_files(db, user, manual)
+        finally:
+            try:
+                lock.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+                lock.commit()
+            except Exception:
+                lock.invalidate()
+                raise
+
+
+def _backup_pending_files(db, user, manual):
     user_uuid = GoogleDriveService._user_id(user.id)
     preferences = db.query(UserSettings).filter(UserSettings.user_id == user_uuid).first()
-    if preferences is not None and not preferences.automatic_backup_enabled:
+    if not manual and preferences is not None and not preferences.automatic_backup_enabled:
         raise HTTPException(status_code=409, detail="Automatic backup is disabled in your settings.")
 
     connection = GoogleDriveService.connection(db, user.id)
@@ -91,14 +169,16 @@ def backup_pending_files(
     pending_documents = db.query(Document).filter(
         Document.owner_user_id == user_uuid,
         Document.is_deleted.is_(False),
+        Document.content_expired_at.is_(None),
         Document.backup_status != "backed_up",
-    ).order_by(Document.created_at.asc()).all()
+    ).order_by(Document.created_at.asc()).limit(25).all()
     from app.models.google_drive import AudioRecording
     pending_audio = db.query(AudioRecording).filter(
         AudioRecording.user_id == user_uuid,
         AudioRecording.is_deleted.is_(False),
+        AudioRecording.content_expired_at.is_(None),
         AudioRecording.backup_status != "backed_up",
-    ).order_by(AudioRecording.created_at.asc()).all()
+    ).order_by(AudioRecording.created_at.asc()).limit(25).all()
 
     results = []
     for document in pending_documents:
@@ -106,6 +186,7 @@ def backup_pending_files(
             outcome = DocumentService.backup(db, document.id, user)
             results.append({"id": str(document.id), "type": "document", "status": "backed_up", "progress": 100, "details": outcome})
         except HTTPException as exc:
+            db.rollback()
             results.append({"id": str(document.id), "type": "document", "status": "failed", "progress": 0, "error": exc.detail})
 
     for recording in pending_audio:
@@ -115,12 +196,29 @@ def backup_pending_files(
         except HTTPException as exc:
             results.append({"id": str(recording.id), "type": "audio", "status": "failed", "progress": 0, "error": exc.detail})
 
+    from app.services.content_backup_worker import run_backup
+    canonical = run_backup(db, owner_id=user_uuid, automatic=not manual)
     return {
+        "canonical": canonical,
         "total": len(results),
         "backed_up": sum(1 for item in results if item["status"] == "backed_up"),
         "failed": sum(1 for item in results if item["status"] == "failed"),
         "items": results,
     }
+
+
+def recording_transcript_fields(item):
+    """Serialize local metadata without contacting Google Drive."""
+    status = transcript_status(item)
+    expired = item.transcript_expired_at is not None
+    value = None if expired else item.transcript
+    remote = bool(item.transcript_drive_file_id and item.transcript_sha256)
+    return {"transcript": value, "transcript_backup_status": status,
+            "transcript_available": not expired and (value is not None or remote),
+            "transcript_unavailable": not expired and value is None and bool(
+                item.transcript_drive_file_id or item.transcript_sha256) and not remote,
+            "transcript_fallback_created_at": item.transcript_fallback_created_at,
+            "transcript_expired_at": item.transcript_expired_at}
 
 
 @router.get("/recordings")
@@ -139,7 +237,9 @@ def list_recordings(
             "file_size": item.file_size,
             "duration_seconds": item.duration_seconds,
             "language": item.language,
-            "transcript": item.transcript,
+            **recording_transcript_fields(item),
+            "fallback_created_at": item.fallback_created_at,
+            "content_expired_at": item.content_expired_at,
             "backup_status": item.backup_status,
             "document_id": str(item.document_id) if item.document_id else None,
             "created_at": item.created_at.isoformat(),
@@ -183,6 +283,34 @@ def backup_recording(
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
     return GoogleDriveService.backup_recording(db, user.id, recording_id)
+
+
+@router.post("/recordings/{recording_id}/transcript/backup")
+def backup_recording_transcript(
+    recording_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from app.services.audio_transcript_storage import backup_transcript
+    return {"transcript_backup_status": backup_transcript(db, user.id, recording_id)}
+
+
+@router.get("/recordings/{recording_id}/transcript")
+def recording_transcript(
+    recording_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from sqlalchemy import select
+    from app.models.google_drive import AudioRecording
+    item = db.scalar(select(AudioRecording).where(
+        AudioRecording.id == recording_id,
+        AudioRecording.user_id == GoogleDriveService._user_id(user.id),
+        AudioRecording.is_deleted.is_(False)))
+    if item is None:
+        raise HTTPException(404, "Recording not found.")
+    return {"transcript": read_transcript(db, item),
+            "transcript_backup_status": transcript_status(item)}
 
 
 @router.get("/recordings/{recording_id}/content")
@@ -236,19 +364,16 @@ def upload_recording(
             raise HTTPException(status_code=403, detail="Audio can only be attached to a document you own.")
 
     filename = file.filename or "browser-recording.webm"
-    user_settings = db.query(UserSettings).filter(UserSettings.user_id == GoogleDriveService._user_id(user.id)).first()
-    automatic_backup = user_settings.automatic_backup_enabled if user_settings else True
     saved = None
-    if automatic_backup:
-        try:
-            saved = GoogleDriveService.upload_recording(
-                db=db, user_id=user.id, audio=audio_bytes, filename=filename,
-                mime_type=media_type or "application/octet-stream",
-                duration=duration, language=language, transcript=transcript,
-                document_id=document_id,
-            )
-        except HTTPException:
-            saved = None
+    try:
+        saved = GoogleDriveService.upload_recording(
+            db=db, user_id=user.id, audio=audio_bytes, filename=filename,
+            mime_type=media_type or "application/octet-stream",
+            duration=duration, language=language, transcript=transcript,
+            document_id=document_id,
+        )
+    except HTTPException:
+        db.rollback()
 
     if saved is None:
         from app.models.google_drive import AudioRecording
@@ -264,6 +389,7 @@ def upload_recording(
             duration_seconds=duration,
             language=language,
             transcript=transcript,
+            transcript_fallback_created_at=datetime.now(timezone.utc) if transcript is not None else None,
         )
         db.add(item)
         db.commit()

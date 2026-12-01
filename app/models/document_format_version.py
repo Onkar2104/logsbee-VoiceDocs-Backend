@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -17,6 +17,7 @@ class DocumentFormatVersion(Base):
 
     __tablename__ = "document_format_versions"
     __table_args__ = (
+        Index("ix_document_format_versions_fallback_age", "fallback_created_at"),
         UniqueConstraint("document_id", "version_number", name="uq_document_format_version_number"),
     )
 
@@ -29,6 +30,10 @@ class DocumentFormatVersion(Base):
     content_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
     content_html: Mapped[str] = mapped_column(Text, nullable=False, default="")
     legal_metadata: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utc_now)
+    content_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     drive_web_view_link: Mapped[str | None] = mapped_column(Text, nullable=True)
     backup_status: Mapped[str] = mapped_column(String(20), nullable=False, default="not_backed_up")

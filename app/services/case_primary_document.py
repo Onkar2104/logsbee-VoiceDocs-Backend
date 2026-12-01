@@ -5,6 +5,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.services.template_content_storage import TemplateContentStorage
 from app.models.document import Document
 from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.services.case_service import CaseService
@@ -52,7 +53,7 @@ class CasePrimaryDocument:
             checked = validate_values(version.field_schema, values, finalize=data.template.mode == "finalize")
             if not checked["valid"]:
                 raise HTTPException(422, checked["errors"])
-            rendered = render_template(version.content_html, version.field_schema, values,
+            rendered = render_template(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema, values,
                                        finalize=data.template.mode == "finalize")
             metadata = validate_document_metadata("legal", template.jurisdiction,
                                                   template.legal_category, template.document_type)

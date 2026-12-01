@@ -14,6 +14,8 @@ from app.services.case_template_selection import CaseTemplateSelectionService
 from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_template_analysis import analyze_template
 from app.services.legal_template_placeholders import validate_placeholders
+from app.services.template_content_storage import TemplateContentStorage
+from app.services.content_backup_worker import backup_custom_template_after_commit
 from sqlalchemy import select
 
 
@@ -28,7 +30,9 @@ class CaseTemplateAnalysis:
             db, user, data, lock=lock, allow_pending_analysis=True)
         if selected is None:
             raise HTTPException(422, "Template selection is required.")
-        return selected["template"], selected["version"]
+        template, version = selected["template"], selected["version"]
+        TemplateContentStorage.hydrate(db, template, version)
+        return template, version
 
     @staticmethod
     def _load_supporting(db, user, case_id, template_id, version_id, *, lock=False):
@@ -59,6 +63,7 @@ class CaseTemplateAnalysis:
         version = db.scalar(query)
         if version is None:
             raise HTTPException(404, "Template version not found.")
+        TemplateContentStorage.hydrate(db, template, version)
         validate_placeholders(version.content_html, version.field_schema)
         return template, version
 
@@ -156,12 +161,14 @@ class CaseTemplateAnalysis:
                         or cls._snapshot(version) != snapshot):
                     raise HTTPException(409, "Template changed during preparation.")
                 if not cls._cached(version, digest):
+                    TemplateContentStorage.reopen_for_write(db, template, version)
                     version.content_html = result["content_html"]
                     version.field_schema = result["field_schema"]
                     version.analysis_content_hash = digest
                     version.analyzed_at = utc_now()
                     version.analysis_status = "completed"
                 db.commit()
+            backup_custom_template_after_commit(db, version_id)
             return response
         except (ValueError, KeyError, TypeError) as exc:
             db.rollback()

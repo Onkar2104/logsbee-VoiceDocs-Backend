@@ -10,6 +10,7 @@ from app.services.legal_template_client_mapping import map_client_fields
 from app.services.legal_template_case_mapping import map_case_fields, load_case_details
 from app.services.legal_template_missing_fields import detect_missing_fields, is_missing
 from app.services.legal_template_rendering import render_template
+from app.services.template_content_storage import TemplateContentStorage
 from app.services.legal_template_value_validation import validate_values
 
 
@@ -64,8 +65,9 @@ class LegalTemplatePreview:
                 values[key] = value
             checked = validate_values(version.field_schema, values)
             normalized = checked["values"]
-            result = render_template(version.content_html, version.field_schema, values)
-            missing = detect_missing_fields(version.content_html, version.field_schema, normalized)
+            content = TemplateContentStorage.resolve(db, template, version)["content_html"]
+            result = render_template(content, version.field_schema, values)
+            missing = detect_missing_fields(content, version.field_schema, normalized)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {**result, **missing, "values": normalized}

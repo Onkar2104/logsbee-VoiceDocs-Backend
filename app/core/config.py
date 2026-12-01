@@ -20,6 +20,17 @@ class Settings(BaseSettings):
     document_ai_fallback_timeout_seconds: float = 60.0
 
     voicedocs_reminder_service_token: str = ""
+    cron_enabled: bool = False
+    cron_secret: str = ""
+    cron_backup_enabled: bool = False
+    cron_content_expiration_enabled: bool = False
+    cron_expiration_notifications_enabled: bool = False
+    content_retention_days: int = 15
+    content_expiration_apply_enabled: bool = False
+    verified_content_cleanup_enabled: bool = False
+    cron_trash_cleanup_enabled: bool = False
+    trash_cleanup_apply_enabled: bool = False
+    cron_payment_reminders_enabled: bool = False
     payment_email_enabled: bool = False
     payment_reminder_worker_enabled: bool = False
     payment_reminder_email_enabled: bool = False
@@ -62,7 +73,9 @@ class Settings(BaseSettings):
     indicconformer_device: str
 
     model_config = SettingsConfigDict(
-        env_file=os.getenv("VOICEDOCS_ENV_FILE", ".env"),
+        # Process environment variables (Render) override both files.
+        env_file=(os.getenv("VOICEDOCS_ENV_FILE", ".env"),
+                  os.getenv("VOICEDOCS_CRON_ENV_FILE", ".env.cron")),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

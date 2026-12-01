@@ -18,6 +18,7 @@ class Document(Base):
         ForeignKeyConstraint(["account_id", "client_id"], ["clients.account_id", "clients.id"], name="fk_documents_client_account", ondelete="RESTRICT"),
         ForeignKeyConstraint(["account_id", "client_id", "case_id"], ["client_cases.account_id", "client_cases.client_id", "client_cases.id"], name="fk_documents_case_client_account", ondelete="RESTRICT"),
         CheckConstraint("case_id IS NULL OR client_id IS NOT NULL", name="ck_documents_case_requires_client"),
+        Index("ix_documents_fallback_age", "fallback_created_at"),
         Index("ix_documents_account_client", "account_id", "client_id"),
         Index("ix_documents_account_case", "account_id", "case_id"),
         CheckConstraint("source_type IN ('regular', 'template', 'blank_case')", name="ck_documents_source_type"),
@@ -48,6 +49,10 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utc_now)
+    content_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True, unique=True)
     drive_web_view_link: Mapped[str | None] = mapped_column(Text, nullable=True)
     backup_status: Mapped[str] = mapped_column(String(20), nullable=False, default="not_backed_up")

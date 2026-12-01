@@ -20,6 +20,7 @@ class InitialFee(BaseModel):
     notes: str | None = Field(default=None, max_length=5000)
 
 class FeeCreate(InitialFee):
+    apply_available_credit: bool = False
     client_id: UUID
     case_id: UUID | None = None
 
@@ -36,6 +37,7 @@ class AllocationCreate(BaseModel):
         return self
 
 class ExpenseCreate(BaseModel):
+    apply_available_credit: bool = False
     model_config = ConfigDict(extra="forbid")
     client_id: UUID
     case_id: UUID | None = None

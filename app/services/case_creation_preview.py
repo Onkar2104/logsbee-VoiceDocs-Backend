@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 
+from app.services.template_content_storage import TemplateContentStorage
 from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.services.case_service import CaseService
 from app.services.client_service import ClientService
@@ -65,8 +66,8 @@ class CaseCreationPreview:
                     profile_updates[key] = value
                 values[key] = value
             checked = validate_values(version.field_schema, values)
-            rendered = render_template(version.content_html, version.field_schema, values)
-            missing = detect_missing_fields(version.content_html, version.field_schema,
+            rendered = render_template(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema, values)
+            missing = detect_missing_fields(TemplateContentStorage.resolve(db, template, version)["content_html"], version.field_schema,
                                             checked["values"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc

@@ -68,4 +68,10 @@ class PaymentSummaryService:
             received = tx.with_entities(func.coalesce(func.sum(PaymentTransaction.amount), 0)).scalar()
             all_allocated = alloc.with_entities(func.coalesce(func.sum(PaymentAllocation.amount), 0)).scalar()
             result.update(total_received=str(received), unallocated_credit=str(received-all_allocated))
+        # Case summaries expose only allocations to that case, never client-wide cash or credit.
+        if case_id is not None or not admin:
+            result["total_received"] = str(paid + Decimal(result.get("expense_paid", "0")))
+        outstanding = Decimal(result.get("total_outstanding", result["outstanding_fees"]))
+        result["total_outstanding"] = str(max(ZERO, outstanding))
+        result["total"] = str(Decimal(result["total_received"]) + max(ZERO, outstanding))
         return result

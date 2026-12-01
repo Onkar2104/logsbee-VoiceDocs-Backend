@@ -1,0 +1,83 @@
+import json
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from app.services import document_formatting_service as service
+
+Formatter = service.DocumentFormattingService
+CONTEXT = {"document_type_id": "divorce-petition-draft"}
+SOURCE = "विवाह विच्छेदासाठी अर्ज\nअर्जदार: [नाव]\nदिनांक: 12/05/2025"
+
+
+def test_layout_plan_uses_original_text_not_provider_text():
+    plan = {"layout": [
+        {"index": 0, "role": "title", "text": "invented"},
+        {"index": 1, "role": "heading"},
+        {"index": 2, "role": "paragraph"},
+    ]}
+    structured, html = Formatter._template_layout_result(SOURCE, plan)
+    assert not structured["formatting_fallback"]
+    assert [block["text"] for block in structured["blocks"]] == SOURCE.splitlines()
+    assert "invented" not in html
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+
+
+@pytest.mark.parametrize("plan", [
+    {"layout": [{"index": 0, "role": "title"}]},
+    {"layout": [{"index": 1, "role": "title"}, {"index": 0, "role": "paragraph"}, {"index": 2, "role": "paragraph"}]},
+    {"layout": [{"index": 0, "role": "title"}, {"index": 1, "role": "script"}, {"index": 2, "role": "paragraph"}]},
+])
+def test_invalid_layout_falls_back_without_losing_source(plan):
+    structured, html = Formatter._template_layout_result(SOURCE, plan)
+    assert structured["formatting_fallback"]
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+
+
+def test_provider_success_returns_classified_layout(monkeypatch):
+    monkeypatch.setattr(service.settings, "gemini_api_key", "test-key")
+    plan = {"layout": [{"index": i, "role": "paragraph"} for i in range(3)]}
+    response = httpx.Response(200, request=httpx.Request("POST", "https://example.test"),
+        json={"candidates": [{"content": {"parts": [{"text": json.dumps(plan)}]}}]})
+    post = Mock(return_value=response)
+    monkeypatch.setattr(service.httpx, "post", post)
+    structured, html = Formatter.format_transcript(SOURCE, legal_context=CONTEXT, template_improvement=True)
+    assert not structured["formatting_fallback"]
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+    assert "layout" in post.call_args.kwargs["json"]["generationConfig"]["responseSchema"]["properties"]
+
+
+@pytest.mark.parametrize("failure", ["503", "timeout", "malformed"])
+def test_provider_failure_uses_local_layout(monkeypatch, failure):
+    monkeypatch.setattr(service.settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(service.time, "sleep", Mock())
+    request = httpx.Request("POST", "https://example.test")
+    if failure == "timeout":
+        post = Mock(side_effect=httpx.ReadTimeout("timeout", request=request))
+    elif failure == "503":
+        post = Mock(return_value=httpx.Response(503, request=request))
+    else:
+        post = Mock(return_value=httpx.Response(200, request=request, json={}))
+    monkeypatch.setattr(service.httpx, "post", post)
+    structured, html = Formatter.format_transcript(SOURCE, legal_context=CONTEXT, template_improvement=True)
+    assert structured["formatting_fallback"]
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+
+
+def test_render_keeps_inline_markup_and_existing_heading():
+    original = "<p><strong>Title</strong></p><h2>Existing heading</h2><p>Amount: 500</p>"
+    source, images = Formatter.prepare_source_with_image_placeholders(original)
+    structured, html = Formatter._template_source_fallback(source)
+    result, local = Formatter.render_template_layout(original, structured, html, images)
+    assert local
+    assert result == "<h1><strong>Title</strong></h1><h2>Existing heading</h2><p>Amount: 500</p>"
+
+
+def test_render_keeps_lists_and_links():
+    original = '<p>Title</p><ol><li>Clause 1</li><li>Clause 2</li></ol><p><a href="https://example.test">Reference</a></p>'
+    source, images = Formatter.prepare_source_with_image_placeholders(original)
+    structured, html = Formatter._template_source_fallback(source)
+    result, local = Formatter.render_template_layout(original, structured, html, images)
+    assert local
+    assert result == service.sanitize_editor_html(original)[0]

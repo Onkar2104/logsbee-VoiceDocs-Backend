@@ -17,6 +17,7 @@ from app.services.legal_template_client_mapping import map_client_fields
 from app.services.legal_template_case_mapping import map_case_fields, load_case_details
 from app.services.legal_template_missing_fields import detect_missing_fields
 from app.services.legal_template_rendering import render_template
+from app.services.template_content_storage import TemplateContentStorage
 from app.services.legal_template_persistence import save_template_details
 from app.services.legal_template_value_validation import validate_values
 from app.services.legal_case_template_catalog import resolve_case_template
@@ -57,12 +58,15 @@ class CaseTemplateCompletion:
             raise HTTPException(409, "Primary document is unavailable.")
         from app.services.document_service import DocumentService
         DocumentService._get_visible_document(db, doc.id, user)
+        DocumentService._with_content(db, doc)
         if write and not DocumentAssociationService.can_manage(doc, user):
             raise HTTPException(403, "Only the document owner or account admin can complete this case.")
         return case, client, version, doc
 
     @staticmethod
     def _state(db, case, client, version, doc):
+        template = db.get(LegalTemplate, version.template_id)
+        content = TemplateContentStorage.resolve(db, template, version)["content_html"]
         schema = TemplateFieldSchema.model_validate(version.field_schema)
         safe = {"schema_version": 1, "fields": [f.model_dump(mode="json")
                 for f in schema.fields if not f.sensitive]}
@@ -70,15 +74,15 @@ class CaseTemplateCompletion:
         values.update(map_case_fields(case, safe, account_id=case.account_id, client_id=client.id))
         values.update(load_case_details(db, case, safe, account_id=case.account_id, client_id=client.id))
         checked = validate_values(version.field_schema, values)
-        rendered = render_template(version.content_html, version.field_schema, values)
+        rendered = render_template(content, version.field_schema, values)
         snapshot = {f.key: checked["values"].get(f.key) for f in schema.fields if not f.sensitive}
         try:
             previous = json.loads(doc.template_values_snapshot or "null")
-            original = render_template(version.content_html, version.field_schema, previous)["content_html"] if isinstance(previous, dict) else None
+            original = render_template(content, version.field_schema, previous)["content_html"] if isinstance(previous, dict) else None
         except (ValueError, TypeError):
             previous, original = None, None
         refresh_token = sha256(json.dumps([str(doc.id), str(version.id), doc.content, doc.template_values_snapshot, snapshot, rendered["content_html"]], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-        return {"refresh_token": refresh_token, **rendered, **detect_missing_fields(version.content_html, version.field_schema, checked["values"]),
+        return {"refresh_token": refresh_token, **rendered, **detect_missing_fields(content, version.field_schema, checked["values"]),
                 "values": snapshot, "case_id": case.id, "primary_document_id": doc.id,
                 "template_completion_status": case.template_completion_status,
                 "refresh_required": previous != snapshot,
@@ -134,8 +138,16 @@ class CaseTemplateCompletion:
                     db.add(saved)
                     db.flush()
                     preserved_version_id = saved.id
+                was_external = doc.fallback_created_at is None
+                doc.canonical_content_sha256 = None
+                if was_external:
+                    doc.fallback_created_at = datetime.now(timezone.utc)
                 doc.content = state["content_html"]
                 doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
+                if was_external:
+                    from sqlalchemy.orm.attributes import flag_modified
+                    flag_modified(doc, "content")
+                    flag_modified(doc, "template_values_snapshot")
                 doc.backup_status = "not_backed_up"
                 doc.updated_by = ClientService.require_permission(user, "cases.update")[1]
             elif finalize and state["refresh_required"]:
