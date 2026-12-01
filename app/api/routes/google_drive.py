@@ -207,17 +207,16 @@ def _backup_pending_files(db, user, manual):
     }
 
 
-def recording_transcript_fields(db, item):
+def recording_transcript_fields(item):
+    """Serialize local metadata without contacting Google Drive."""
     status = transcript_status(item)
-    try:
-        value = read_transcript(db, item)
-        unavailable = False
-    except HTTPException:
-        # Do not hide playable recordings when transcript access fails.
-        value = None
-        unavailable = status != "expired"
+    expired = item.transcript_expired_at is not None
+    value = None if expired else item.transcript
+    remote = bool(item.transcript_drive_file_id and item.transcript_sha256)
     return {"transcript": value, "transcript_backup_status": status,
-            "transcript_unavailable": unavailable,
+            "transcript_available": not expired and (value is not None or remote),
+            "transcript_unavailable": not expired and value is None and bool(
+                item.transcript_drive_file_id or item.transcript_sha256) and not remote,
             "transcript_fallback_created_at": item.transcript_fallback_created_at,
             "transcript_expired_at": item.transcript_expired_at}
 
@@ -238,7 +237,7 @@ def list_recordings(
             "file_size": item.file_size,
             "duration_seconds": item.duration_seconds,
             "language": item.language,
-            **recording_transcript_fields(db, item),
+            **recording_transcript_fields(item),
             "fallback_created_at": item.fallback_created_at,
             "content_expired_at": item.content_expired_at,
             "backup_status": item.backup_status,
