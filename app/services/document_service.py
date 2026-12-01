@@ -723,19 +723,21 @@ class DocumentService:
         audio = db.query(AudioRecording).filter(
             AudioRecording.is_deleted.is_(True), AudioRecording.deleted_at <= cutoff
         )
+        # Do not purge audio independently when its parent is an expired Trash
+        # candidate. If parent cleanup is skipped or fails, leave its children
+        # for a later parent cleanup, matching the dry-run inventory.
+        from sqlalchemy import or_
+        parent_ids = documents.with_entities(Document.id)
+        audio = audio.filter(or_(
+            AudioRecording.document_id.is_(None),
+            AudioRecording.document_id.not_in(parent_ids)
+        ))
         if dry_run:
-            # Linked versions and recordings are also removed with a purged document.
-            # Exclude those audio rows from the separate count to avoid double counting.
-            parent_ids = documents.with_entities(Document.id)
             linked_versions = db.query(DocumentFormatVersion).filter(
                 DocumentFormatVersion.document_id.in_(parent_ids)).count()
             linked_audio = db.query(AudioRecording).filter(
                 AudioRecording.document_id.in_(parent_ids)).count()
-            from sqlalchemy import or_
-            standalone_audio = audio.filter(or_(
-                AudioRecording.document_id.is_(None),
-                AudioRecording.document_id.not_in(parent_ids)
-            )).count()
+            standalone_audio = audio.count()
             return {"dry_run": True, "retention_days": 30,
                     "candidates": {"documents": documents.count(),
                                    "versions": versions.count(),
@@ -751,6 +753,22 @@ class DocumentService:
             if document is None:
                 skipped += 1
                 db.rollback()
+                continue
+            # Check child locks before contacting Drive. NOWAIT avoids a long
+            # wait (or a partial remote purge) during an in-flight child edit.
+            from sqlalchemy.exc import DBAPIError
+            try:
+                db.query(DocumentFormatVersion.id).filter(
+                    DocumentFormatVersion.document_id == document_id
+                ).order_by(DocumentFormatVersion.id).with_for_update(nowait=True).all()
+                db.query(AudioRecording.id).filter(
+                    AudioRecording.document_id == document_id
+                ).order_by(AudioRecording.id).with_for_update(nowait=True).all()
+            except DBAPIError as exc:
+                db.rollback()
+                if getattr(exc.orig, "sqlstate", None) != "55P03":
+                    raise
+                skipped += 1
                 continue
             failures = cls._delete_document_drive_backups(db, document)
             if failures:
