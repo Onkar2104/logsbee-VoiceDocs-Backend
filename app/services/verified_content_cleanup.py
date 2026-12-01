@@ -1,7 +1,7 @@
 """Remove only redundant fallback content after independently verifying Drive content."""
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
@@ -73,6 +73,8 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
 def run_verified_cleanup(db, *, dry_run=True, limit=25):
     if not dry_run and not settings.verified_content_cleanup_enabled:
         raise RuntimeError("Verified content cleanup disabled.")
+    if not 1 <= limit <= 500:
+        raise ValueError("Limit must be between 1 and 500")
     results = {"dry_run": dry_run, "verified": 0, "failed": 0}
     for model in FIELDS:
         query = select(model.id, Document.owner_user_id)
@@ -84,7 +86,8 @@ def run_verified_cleanup(db, *, dry_run=True, limit=25):
             model.is_deleted.is_(False), model.content_expired_at.is_(None),
             model.fallback_created_at.is_not(None), model.canonical_drive_file_id.is_not(None),
             model.canonical_content_sha256.is_not(None), model.backup_status == "backed_up"
-        ).order_by(model.fallback_created_at, model.id).limit(limit)).all()
+        ).order_by(*((model.fallback_created_at, model.id) if dry_run else
+                     (func.random(),))).limit(limit)).all()
         for row_id, owner_id in rows:
             try:
                 if clear_verified(db, model, row_id, owner_id, dry_run=dry_run):
