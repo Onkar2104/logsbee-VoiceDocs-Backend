@@ -286,6 +286,16 @@ def backup_recording(
     return GoogleDriveService.backup_recording(db, user.id, recording_id)
 
 
+@router.post("/recordings/{recording_id}/transcript/backup")
+def backup_recording_transcript(
+    recording_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: LogsbeeUserContext = Depends(get_current_user),
+):
+    from app.services.audio_transcript_storage import backup_transcript
+    return {"transcript_backup_status": backup_transcript(db, user.id, recording_id)}
+
+
 @router.get("/recordings/{recording_id}/transcript")
 def recording_transcript(
     recording_id: uuid.UUID,
