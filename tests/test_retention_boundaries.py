@@ -116,16 +116,22 @@ def test_warning_windows_and_owner_filter():
             assert "NOT (EXISTS" in str(compiled)
 
 
-def test_warning_insert_is_conflict_safe(monkeypatch):
+@pytest.mark.parametrize("inserted", [False, True])
+def test_warning_insert_is_conflict_safe(monkeypatch, inserted):
     resources = notices.pending_resources()
     monkeypatch.setattr(notices, "pending_resources", lambda: {"document": resources["document"]})
     db = MagicMock()
     owner, rid = uuid4(), uuid4()
     started = NOW - timedelta(days=7)
-    db.execute.side_effect = [[(rid, owner, started)], SimpleNamespace(rowcount=0), [], []]
-    assert notices.generate_retention_notices(db, now=NOW) == {"created": 0}
+    result = MagicMock()
+    result.rowcount = -1
+    result.scalar_one_or_none.return_value = uuid4() if inserted else None
+    db.execute.side_effect = [[(rid, owner, started)], result, [], []]
+    assert notices.generate_retention_notices(db, now=NOW) == {"created": int(inserted)}
+    result.scalar_one_or_none.assert_called_once()
     statement = str(compile_query(db.execute.call_args_list[1].args[0]))
     assert "ON CONFLICT ON CONSTRAINT uq_retention_notice_event DO NOTHING" in statement
+    assert "RETURNING" in statement
 
 
 def test_pending_warning_protects_backup_references():
