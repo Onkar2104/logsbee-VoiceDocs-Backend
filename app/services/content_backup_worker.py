@@ -1,5 +1,6 @@
 """Bounded, non-destructive canonical backup for connected storage owners."""
 import logging
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from sqlalchemy import select, or_, func
@@ -29,13 +30,15 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
         if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
             return False
     if model is LegalTemplateVersion:
-        parent = db.get(LegalTemplate, row.template_id)
+        parent_id = row.template_id
+        parent = db.get(LegalTemplate, parent_id)
         if (parent is None or parent.template_scope != "custom"
                 or (row.storage_owner_user_id or parent.created_by) != owner_id):
             return False
     if row.fallback_created_at is None:
         return bool(row.canonical_content_sha256 and row.canonical_drive_file_id)
-    snapshot = {name: getattr(row, name) for name in fields}
+    snapshot = deepcopy({name: getattr(row, name) for name in fields})
+    original_refs = (row.canonical_drive_file_id, row.canonical_content_sha256)
     if row.canonical_content_sha256 and row.canonical_drive_file_id:
         # A matching digest alone is not enough if a different writer edited the row.
         from hashlib import sha256
@@ -59,10 +62,20 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
         if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
             db.rollback()
             return False
+    if model is LegalTemplateVersion:
+        # Use the same parent-first lock order as template management and cleanup.
+        parent = db.scalar(select(LegalTemplate).where(LegalTemplate.id == parent_id)
+                           .with_for_update().execution_options(populate_existing=True))
+        if parent is None or parent.template_scope != "custom":
+            db.rollback()
+            return False
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
     if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or any(
             getattr(current, name) != value for name, value in snapshot.items()):
+        db.rollback()
+        return False
+    if (current.canonical_drive_file_id, current.canonical_content_sha256) != original_refs:
         db.rollback()
         return False
     if model is DocumentFormatVersion and current.document_id != parent_id:
@@ -72,7 +85,8 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
         db.rollback()
         return False
     if model is LegalTemplateVersion:
-        if current.storage_owner_user_id not in (None, owner_id):
+        if (current.template_id != parent_id
+                or (current.storage_owner_user_id or parent.created_by) != owner_id):
             db.rollback()
             return False
         current.storage_owner_user_id = owner_id
