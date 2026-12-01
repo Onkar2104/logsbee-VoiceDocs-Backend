@@ -46,6 +46,19 @@ def pg():
         created = True
         with engine.begin() as conn:
             assert conn.scalar(text("SELECT current_schema()")) == schema
+            # Client search indexes use pg_trgm. Install it inside the disposable
+            # schema when absent, or expose its existing namespace only for DDL.
+            extension_schema = conn.scalar(text(
+                "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n "
+                "ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'"
+            ))
+            if extension_schema is None:
+                conn.execute(text(f'CREATE EXTENSION pg_trgm WITH SCHEMA "{schema}"'))
+            elif extension_schema != schema:
+                conn.execute(text(
+                    "SELECT set_config('search_path', format('%I, %I', "
+                    "CAST(:schema AS text), CAST(:extension_schema AS text)), true)"
+                ), {"schema": schema, "extension_schema": extension_schema})
             tables = {m.__table__ for m in (Document, DocumentFormatVersion, AudioRecording,
                       ContentRetentionNotice, LegalTemplate, LegalTemplateVersion)}
             pending = list(tables)
