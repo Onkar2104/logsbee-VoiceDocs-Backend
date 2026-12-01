@@ -14,13 +14,13 @@ def pending_resources():
     d, v, t, tv, a = Document, DocumentFormatVersion, LegalTemplate, LegalTemplateVersion, AudioRecording
     return {
         "document": select(d.id.label("resource_id"), d.owner_user_id.label("owner_id"), d.fallback_created_at.label("started")).where(
-            d.is_deleted.is_(False), d.content_expired_at.is_(None), d.canonical_content_sha256.is_(None), d.backup_status != "backed_up"),
+            d.is_deleted.is_(False), d.content_expired_at.is_(None), d.canonical_content_sha256.is_(None), d.canonical_drive_file_id.is_(None), d.drive_file_id.is_(None), d.backup_status != "backed_up"),
         "formatted_version": select(v.id.label("resource_id"), d.owner_user_id.label("owner_id"), v.fallback_created_at.label("started")).join(
             d, d.id == v.document_id).where(d.is_deleted.is_(False), v.is_deleted.is_(False),
-            v.content_expired_at.is_(None), v.canonical_content_sha256.is_(None), v.backup_status != "backed_up"),
+            v.content_expired_at.is_(None), v.canonical_content_sha256.is_(None), v.canonical_drive_file_id.is_(None), v.drive_file_id.is_(None), v.backup_status != "backed_up"),
         "custom_template": select(tv.id.label("resource_id"), func.coalesce(tv.storage_owner_user_id, t.created_by).label("owner_id"),
             tv.fallback_created_at.label("started")).join(t, t.id == tv.template_id).where(
-            t.template_scope == "custom", tv.content_expired_at.is_(None), tv.canonical_content_sha256.is_(None)),
+            t.template_scope == "custom", tv.content_expired_at.is_(None), tv.canonical_content_sha256.is_(None), tv.canonical_drive_file_id.is_(None)),
         "audio": select(a.id.label("resource_id"), a.user_id.label("owner_id"), a.fallback_created_at.label("started")).where(
             a.is_deleted.is_(False), a.content_expired_at.is_(None), a.file_data.is_not(None), a.drive_file_id.is_(None), a.backup_status != "backed_up"),
         "transcript": select(a.id.label("resource_id"), a.user_id.label("owner_id"), a.transcript_fallback_created_at.label("started")).where(
