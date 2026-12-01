@@ -24,11 +24,16 @@ permissions: {}
 
 jobs:
   invoke:
-    if: vars.VOICEDOCS_CRON_ACTIVE == 'true' && github.ref == 'refs/heads/main'
+    # Manual testing is opt-in and independent of automatic scheduling.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && vars.VOICEDOCS_CRON_MANUAL_ENABLED == 'true') ||
+       (github.event_name == 'schedule' && vars.VOICEDOCS_CRON_ACTIVE == 'true')) &&
+      contains(fromJSON(vars.VOICEDOCS_CRON_ENABLED_JOBS || '[]'), inputs.job || (github.event.schedule == '7,22,37,52 * * * *' && 'backup' || github.event.schedule == '12 * * * *' && 'expire-content' || github.event.schedule == '42 * * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || 'unknown'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
-      group: voicedocs-scheduled-jobs
+      group: voicedocs-${{ inputs.job || (github.event.schedule == '7,22,37,52 * * * *' && 'backup' || github.event.schedule == '12 * * * *' && 'expire-content' || github.event.schedule == '42 * * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || 'unknown') }}
       cancel-in-progress: false
     steps:
       - name: Invoke authenticated job
