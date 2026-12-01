@@ -1,0 +1,160 @@
+"""Opt-in PostgreSQL integration tests; never use the application database URL.
+
+Requires VOICEDOCS_TEST_DATABASE_URL pointing at a dedicated local *_test DB.
+All Drive operations are replaced with deterministic fake responses.
+"""
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+import app.models
+from app.db.base import Base
+from app.models.document import Document
+from app.models.document_format_version import DocumentFormatVersion
+from app.models.google_drive import AudioRecording, ContentRetentionNotice
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
+from app.services import content_backup_worker as backup
+from app.services import verified_content_cleanup as cleanup
+from app.services import content_retention_worker as retention
+from app.services import content_retention_notices as notices
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+FIELDS = ("content", "template_values_snapshot")
+
+
+@pytest.fixture
+def pg():
+    value = os.getenv("VOICEDOCS_TEST_DATABASE_URL")
+    if not value:
+        pytest.skip("Set VOICEDOCS_TEST_DATABASE_URL for isolated PostgreSQL tests")
+    url = make_url(value)
+    if (url.drivername != "postgresql+psycopg" or url.host not in ("localhost", "127.0.0.1", "::1")
+            or not url.database or not url.database.endswith("_test") or url.query):
+        pytest.fail("Integration tests require an explicit local postgresql+psycopg *_test database URL without query options")
+    schema = "vd_test_" + uuid4().hex
+    engine = create_engine(url, connect_args={"options": f"-c search_path={schema} -c statement_timeout=10000 -c lock_timeout=3000"})
+    created = False
+    try:
+        with engine.begin() as conn:
+            assert conn.scalar(text("SELECT current_database()")) == url.database
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        created = True
+        with engine.begin() as conn:
+            assert conn.scalar(text("SELECT current_schema()")) == schema
+            tables = {m.__table__ for m in (Document, DocumentFormatVersion, AudioRecording,
+                      ContentRetentionNotice, LegalTemplate, LegalTemplateVersion)}
+            pending = list(tables)
+            while pending:
+                for fk in pending.pop().foreign_keys:
+                    target = fk.column.table
+                    if target not in tables:
+                        tables.add(target)
+                        pending.append(target)
+            Base.metadata.create_all(conn, tables=list(tables), checkfirst=False)
+        yield engine
+    finally:
+        try:
+            if created:
+                with engine.begin() as conn:
+                    conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        finally:
+            engine.dispose()
+
+
+def seed(pg, *, age=1, backed=False):
+    owner, rid = uuid4(), uuid4()
+    with Session(pg) as db:
+        db.add(Document(id=rid, owner_user_id=owner, account_id=uuid4(),
+                        title="Isolated test", content="original",
+                        fallback_created_at=NOW-timedelta(days=age),
+                        backup_status="backed_up" if backed else "not_backed_up",
+                        canonical_drive_file_id="fake-file" if backed else None,
+                        canonical_content_sha256="a"*64 if backed else None))
+        db.commit()
+    return rid, owner
+
+
+def test_edit_committed_by_second_session_rejects_stale_backup(pg, monkeypatch):
+    rid, owner = seed(pg)
+    payload = {"schema_version": 1, "content": "original", "template_values_snapshot": None}
+    def upload(*args, **kwargs):
+        with Session(pg) as writer:
+            writer.get(Document, rid).content = "latest edit"
+            writer.commit()
+        return {"file_id": "fake-file", "sha256": "a"*64}
+    monkeypatch.setattr(backup.DriveContentStorage, "upload", upload)
+    monkeypatch.setattr(backup.DriveContentStorage, "download", lambda *a: payload)
+    with Session(pg, expire_on_commit=False) as db:
+        assert not backup.stage(db, Document, rid, owner, FIELDS, verify_readback=True)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.content == "latest edit"
+        assert row.canonical_drive_file_id is None
+
+
+def test_edit_during_readback_prevents_cleanup(pg, monkeypatch):
+    rid, owner = seed(pg, backed=True)
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    def download(*args):
+        with Session(pg) as writer:
+            writer.get(Document, rid).content = "latest edit"
+            writer.commit()
+        return {"schema_version": 1, "content": "original", "template_values_snapshot": None}
+    monkeypatch.setattr(cleanup.DriveContentStorage, "download", download)
+    with Session(pg) as db:
+        assert not cleanup.clear_verified(db, Document, rid, owner, dry_run=False)
+    with Session(pg) as db:
+        assert db.get(Document, rid).content == "latest edit"
+
+
+def test_expiration_skips_locked_rows_and_protects_backed_up(pg, monkeypatch):
+    locked_id, _ = seed(pg, age=15)
+    eligible_id, _ = seed(pg, age=15)
+    protected_id, _ = seed(pg, age=16, backed=True)
+    young_id, _ = seed(pg, age=14)
+    monkeypatch.setattr(retention.settings, "content_retention_days", 15)
+    for flag in ("cron_enabled", "cron_content_expiration_enabled", "content_expiration_apply_enabled"):
+        monkeypatch.setattr(retention.settings, flag, True)
+    with Session(pg) as locker, Session(pg) as worker:
+        locker.scalar(select(Document).where(Document.id == locked_id).with_for_update())
+        result = retention.expire_unbacked_content(worker, now=NOW, dry_run=False)
+        assert result["expired"]["documents"] == 1
+        locker.rollback()
+    with Session(pg) as db:
+        assert db.get(Document, eligible_id).content_expired_at == NOW
+        for rid in (locked_id, protected_id, young_id):
+            assert db.get(Document, rid).content == "original"
+            assert db.get(Document, rid).content_expired_at is None
+
+
+def test_warning_generation_is_idempotent_in_real_database(pg):
+    rid, owner = seed(pg, age=7)
+    with Session(pg) as first, Session(pg) as second:
+        assert notices.generate_retention_notices(first, owner_id=owner, now=NOW)["created"] == 1
+        assert notices.generate_retention_notices(second, owner_id=owner, now=NOW)["created"] == 0
+        rows = second.scalars(notices.active_notices(second, owner)).all()
+        assert len(rows) == 1 and rows[0].resource_id == rid and rows[0].threshold == 7
+
+
+def test_advisory_lock_blocks_second_connection(pg):
+    # Random key prevents interference with any actual application job.
+    key = uuid4().int % (2**62)
+    with pg.connect() as first, pg.connect() as second:
+        sql = text("SELECT pg_try_advisory_lock(:key)")
+        try:
+            assert first.scalar(sql, {"key": key}) is True
+            first.commit()
+            assert second.scalar(sql, {"key": key}) is False
+        finally:
+            first.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+            first.commit()
+        try:
+            assert second.scalar(sql, {"key": key}) is True
+        finally:
+            second.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+            second.commit()
