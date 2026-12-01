@@ -7,6 +7,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import sys
 from pathlib import Path
 from uuid import UUID
 
@@ -101,11 +102,19 @@ def export_manifest(db, user, kind=None):
     return {"schema_version": 1, "templates": entries}
 
 
-def process(db, user, manifest, *, apply=False, kind=None):
+def process(db, user, manifest, *, apply=False, kind=None, progress=None):
     _, actor_id = Publication.require_reviewer(user)
     selected = reviewed_selection(manifest, kind)
     report = {"selected": len(selected), "ready": 0, "published": 0, "already_published": 0}
-    for tid, vid, digest, notes, expected_kind in selected:
+    total = len(selected)
+    if progress:
+        progress(f"{'Publication' if apply else 'Dry-run'}: {total} templates selected.")
+
+    def completed(index, status):
+        if progress:
+            progress(f"{index}/{total} templates processed ({index / total:.1%}) | {status}")
+
+    for index, (tid, vid, digest, notes, expected_kind) in enumerate(selected, start=1):
         template, version, _ = Publication._locked(db, user, tid, vid, system=True)
         content = snapshot(db, template, version)
         if template.template_kind != expected_kind or fingerprint(template, version, content) != digest:
@@ -114,6 +123,7 @@ def process(db, user, manifest, *, apply=False, kind=None):
             if version.review_status != "approved" or template.status != "published":
                 raise ValueError("Inconsistent publication state.")
             report["already_published"] += 1
+            completed(index, "already published")
             continue
         if version.review_status not in ("draft", "pending_review", "approved"):
             raise ValueError("Unexpected review state.")
@@ -121,6 +131,7 @@ def process(db, user, manifest, *, apply=False, kind=None):
             raise ValueError("Approved version lacks review evidence.")
         report["ready"] += 1
         if not apply:
+            completed(index, "validated")
             continue
         if version.review_status == "draft":
             Publication.submit(db, user, tid, vid, system=True)
@@ -129,6 +140,7 @@ def process(db, user, manifest, *, apply=False, kind=None):
                                TemplateReviewRequest(approved=True, notes=notes), system=True)
         Publication.publish(db, user, tid, vid, system=True)
         report["published"] += 1
+        completed(index, "staged for publication (not committed)")
     return report
 
 
@@ -142,6 +154,7 @@ def main():
     parser.add_argument("--kind", choices=("primary", "supporting"))
     parser.add_argument("--confirm-reviewed", action="store_true")
     parser.add_argument("--allow-production", action="store_true")
+    parser.add_argument("--quiet", action="store_true", help="Suppress live progress; keep JSON report.")
     args = parser.parse_args()
     if args.apply and not args.confirm_reviewed:
         parser.error("Apply requires --confirm-reviewed after actual legal review.")
@@ -153,6 +166,7 @@ def main():
     if not token:
         parser.error("Access token required.")
     user = logsbee_client.get_current_user(token)
+    progress = None if args.quiet else lambda message: print(message, file=sys.stderr, flush=True)
     from app.db.session import SessionLocal
     with SessionLocal() as db:
         try:
@@ -164,13 +178,21 @@ def main():
                 result = {"exported": len(report["templates"])}
             else:
                 manifest = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
-                result = process(db, user, manifest, apply=args.apply, kind=args.kind)
+                result = process(db, user, manifest, apply=args.apply, kind=args.kind, progress=progress)
                 if args.apply:
+                    if progress:
+                        progress("All selected templates processed. Committing transaction...")
                     db.commit()
+                    if progress:
+                        progress("Publication transaction committed.")
                 else:
                     db.rollback()
-        except Exception:
+                    if progress:
+                        progress("Dry-run complete. No changes committed.")
+        except (Exception, KeyboardInterrupt):
             db.rollback()
+            if progress and args.apply:
+                progress("Publication interrupted or failed. Verify publication status before retrying.")
             raise
     print(json.dumps(result, indent=2))
 
