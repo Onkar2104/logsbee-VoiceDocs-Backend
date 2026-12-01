@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
+from app.models.google_drive import GoogleDriveConnection
 from app.services.drive_content_storage import DriveContentStorage
 
 log = logging.getLogger(__name__)
@@ -77,7 +78,9 @@ def run_verified_cleanup(db, *, dry_run=True, limit=25):
         query = select(model.id, Document.owner_user_id)
         if model is DocumentFormatVersion:
             query = query.join(Document, Document.id == model.document_id)
-        rows = db.execute(query.where(Document.is_deleted.is_(False),
+        rows = db.execute(query.where(
+            Document.owner_user_id.in_(select(GoogleDriveConnection.user_id)),
+            Document.is_deleted.is_(False),
             model.is_deleted.is_(False), model.content_expired_at.is_(None),
             model.fallback_created_at.is_not(None), model.canonical_drive_file_id.is_not(None),
             model.canonical_content_sha256.is_not(None), model.backup_status == "backed_up"
