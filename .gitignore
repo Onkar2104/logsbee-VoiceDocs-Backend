@@ -153,7 +153,6 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
 venv/
 ENV/
 env.bak/
@@ -229,3 +228,10 @@ __marimo__/
 .env.cron.*
 .env.*.cron
 !.env.cron.example
+
+# All private dotenv files, including backups. Only reviewed examples are tracked.
+.env.*
+/env/*
+!/env/.env.example
+!/env/.env.production.example
+!/env/.env.cron.example

@@ -74,13 +74,19 @@ def render(values, template):
             f"              '{schedule}') job={job} ;;" for job, schedule in schedules)))
 
 
+def default_env_file(root=ROOT):
+    preferred = root / "env" / ".env.cron"
+    legacy = root / ".env.cron"
+    return legacy if not preferred.exists() and legacy.is_file() else preferred
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env.cron")
+    parser.add_argument("--env-file", type=Path, default=default_env_file())
     parser.add_argument("--check", action="store_true", help="Verify generated workflow without writing")
     args = parser.parse_args()
     if not args.env_file.is_file():
-        parser.error("CRON env file missing; copy .env.cron.example to .env.cron")
+        parser.error("CRON env file missing; copy env/.env.cron.example to env/.env.cron")
     try:
         result = render(dotenv_values(args.env_file, interpolate=False), TEMPLATE.read_text(encoding="utf-8"))
     except ValueError as exc:

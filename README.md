@@ -4,7 +4,7 @@ FastAPI backend for VoiceDocs.
 
 ## Local development
 
-Keep the existing local service ports configured in your `.env`; this feature does not change the API port or URL prefix.
+Keep the existing local service ports configured in your `env/.env`; this feature does not change the API port or URL prefix.
 
 ## Transcription providers
 
@@ -48,7 +48,7 @@ TRANSCRIPTION_PROVIDER=indicconformer
 INDICCONFORMER_DEVICE=cpu
 ```
 
-Restart the VoiceDocs backend. Send `language=hi` for Hindi or `language=mr` for Marathi. IndicConformer does not use Whisper-style automatic language detection in this integration, so an explicit language is required. You can also test without changing `.env` by passing `provider=indicconformer` on the transcription request. The first request downloads the selected model from Hugging Face and loads it into memory; later requests reuse the in-memory model.
+Restart the VoiceDocs backend. Send `language=hi` for Hindi or `language=mr` for Marathi. IndicConformer does not use Whisper-style automatic language detection in this integration, so an explicit language is required. You can also test without changing `env/.env` by passing `provider=indicconformer` on the transcription request. The first request downloads the selected model from Hugging Face and loads it into memory; later requests reuse the in-memory model.
 
 IndicConformer expects 16 kHz mono WAV input. The backend converts supported uploaded audio to that format using PyAV before inference. The model response does not provide word-level timestamps or confidence, so the API returns a single full-audio segment and `language_probability: null` for this provider.
 
@@ -77,3 +77,8 @@ DOCUMENT_AI_TIMEOUT_SECONDS=180
 ```
 
 The feature does not run formatting automatically when a document is saved. A formatting request creates a new version. Users can edit and replace the selected version or save the edited content as a new version. Original and formatted DOCX files use separate Google Drive files. VoiceDocs retains database copies when Drive backup succeeds or fails.
+
+
+## Environment configuration
+
+Use the `env/` directory. Copy `env/.env.example` to `env/.env` and `env/.env.cron.example` to `env/.env.cron`; populate private values locally. For isolated production configuration use `env/.env.production.example` as a reference and select `env/.env.production` explicitly. Never commit real environment files. Legacy root-level .env and .env.cron files remain supported when the corresponding env/ file is absent. See DEPLOYMENT.md and CRON_DEPLOYMENT.md.
