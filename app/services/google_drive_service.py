@@ -8,7 +8,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.config import settings
 from app.models.google_drive import AudioRecording, GoogleDriveConnection, GoogleOAuthState
@@ -430,7 +430,8 @@ class GoogleDriveService:
     @staticmethod
     def recordings(db: Session, user_id: str, page: int = 1, page_size: int = 10) -> dict:
         user_uuid = GoogleDriveService._user_id(user_id)
-        base_query = select(AudioRecording).where(AudioRecording.user_id == user_uuid, AudioRecording.is_deleted.is_(False))
+        base_query = select(AudioRecording).options(defer(AudioRecording.file_data)).where(
+            AudioRecording.user_id == user_uuid, AudioRecording.is_deleted.is_(False))
         total_records = db.scalar(
             select(func.count()).select_from(AudioRecording).where(AudioRecording.user_id == user_uuid, AudioRecording.is_deleted.is_(False))
         ) or 0
