@@ -572,7 +572,9 @@ class GoogleDriveService:
 
     @staticmethod
     def trash_recording(db: Session, recording_id: uuid.UUID, user) -> dict:
-        item = db.get(AudioRecording, recording_id)
+        item = db.scalar(select(AudioRecording).where(
+            AudioRecording.id == recording_id
+        ).with_for_update().execution_options(populate_existing=True))
         if not item or not GoogleDriveService._can_manage_recording(db, item, user):
             raise HTTPException(status_code=404, detail="Audio recording not found.")
         if item.is_deleted:
@@ -612,7 +614,9 @@ class GoogleDriveService:
 
     @staticmethod
     def restore_recording(db: Session, recording_id: uuid.UUID, user) -> dict:
-        item = db.get(AudioRecording, recording_id)
+        item = db.scalar(select(AudioRecording).where(
+            AudioRecording.id == recording_id
+        ).with_for_update().execution_options(populate_existing=True))
         if not item or not item.is_deleted or not GoogleDriveService._can_manage_recording(db, item, user):
             raise HTTPException(status_code=404, detail="Deleted audio recording not found.")
         deleted_at = item.deleted_at.replace(tzinfo=timezone.utc) if item.deleted_at and item.deleted_at.tzinfo is None else item.deleted_at
@@ -626,7 +630,9 @@ class GoogleDriveService:
 
     @staticmethod
     def permanently_delete_recording(db: Session, recording_id: uuid.UUID, user) -> dict:
-        item = db.get(AudioRecording, recording_id)
+        item = db.scalar(select(AudioRecording).where(
+            AudioRecording.id == recording_id
+        ).with_for_update().execution_options(populate_existing=True))
         if not item or not item.is_deleted or not GoogleDriveService._can_manage_recording(db, item, user):
             raise HTTPException(status_code=404, detail="Deleted audio recording not found.")
         for file_id in set(filter(None, (item.drive_file_id, item.transcript_drive_file_id))):
