@@ -204,12 +204,14 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         additional_legal_details=clean_legal_draft_details,
         template_improvement=template_improvement,
     )
-    formatting_fallback = template_improvement and structured.pop("formatting_fallback", False)
-    if formatting_fallback:
-        # Keep the existing sanitized layout, including embedded images.
-        html, _ = sanitize_editor_html(original_source)
-        raise HTTPException(503, "AI improvement is temporarily unavailable or could not preserve the template wording. Your original document is unchanged. Please retry later.")
-    if images:
+    formatting_fallback = False
+    if template_improvement:
+        html, formatting_fallback = DocumentFormattingService.render_template_layout(
+            original_source, structured, html, images)
+        # Store the actual resulting visible content, not an unused AI plan.
+        _, visible = sanitize_editor_html(html)
+        structured = {"blocks": [{"type": "paragraph", "text": visible}]}
+    elif images:
         html = DocumentFormattingService.restore_embedded_images(html, images)
     document = _lock_document_for_version_write(db, document)
     _require_format_edit_access(db, document, user)
@@ -233,7 +235,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
             "formatting_mode": "legal",
             "drafting_mode": drafting_mode,
             "document_mode": document_mode,
-            "source": "template_improvement" if template_improvement else "ai_format",
+            "source": ("template_local_format" if formatting_fallback else "template_improvement") if template_improvement else "ai_format",
+            "formatting_method": "local" if formatting_fallback else "ai",
             **legal_context,
         } if legal_context else {
             "formatting_mode": "general",
@@ -268,6 +271,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         "content_json": version.content_json,
         "content_html": version.content_html,
         "legal_metadata": version.legal_metadata,
+        "formatting_method": "local" if formatting_fallback else "ai",
         "backup_status": version.backup_status,
         "created_at": version.created_at,
     }
