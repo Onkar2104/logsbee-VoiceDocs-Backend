@@ -54,6 +54,31 @@ def run_job(job: str, authorization: str = Header(default="")):
                     if settings.verified_content_cleanup_enabled:
                         from app.services.verified_content_cleanup import run_verified_cleanup
                         result['verified_cleanup'] = run_verified_cleanup(db, dry_run=False)
+                        from app.services.content_cleanup import clear_recording_copy
+                        from sqlalchemy import select
+                        from app.models.google_drive import AudioRecording
+                        recording_cleanup = {}
+                        for category in ('audio', 'transcripts'):
+                            transcript = category == 'transcripts'
+                            model = AudioRecording
+                            filters = (model.transcript.is_not(None), model.transcript_expired_at.is_(None),
+                                       model.transcript_drive_file_id.is_not(None), model.transcript_sha256.is_not(None)) if transcript else (
+                                       model.file_data.is_not(None), model.content_expired_at.is_(None),
+                                       model.drive_file_id.is_not(None), model.backup_status == 'backed_up')
+                            rows = db.execute(select(model.id, model.user_id).where(
+                                model.is_deleted.is_(False), *filters).order_by(model.id).limit(25)).all()
+                            counts = {'cleared': 0, 'failed': 0}
+                            for rid, owner in rows:
+                                try:
+                                    ok = clear_recording_copy(db, rid, owner, transcript=transcript, dry_run=False)
+                                    counts['cleared' if ok else 'failed'] += 1
+                                    if not ok:
+                                        db.rollback()
+                                except Exception:
+                                    db.rollback()
+                                    counts['failed'] += 1
+                            recording_cleanup[category] = counts
+                        result['recording_cleanup'] = recording_cleanup
             else:
                 from app.services.reminder_worker import run_once
                 run_once()
