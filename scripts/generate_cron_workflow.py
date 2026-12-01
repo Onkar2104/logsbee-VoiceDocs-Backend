@@ -41,7 +41,7 @@ def validate_schedule(value):
     # shell/YAML injection, seconds, and sub-hourly polling.
     if not isinstance(value, str):
         raise ValueError("Every schedule must be specified")
-    match = re.fullmatch(r"([0-9]{1,2}) (\\*|[0-9]{1,2}|\\*/[0-9]{1,2}) \\* \\* \\*", value.strip())
+    match = re.fullmatch(r"([0-9]{1,2}) ([*]|[0-9]{1,2}|[*]/[0-9]{1,2}) [*] [*] [*]", value.strip())
     if not match:
         raise ValueError("Use minute hour * * * (hour may be * or */N)")
     minute, hour = match.groups()
