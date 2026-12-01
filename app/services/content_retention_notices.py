@@ -49,8 +49,11 @@ def generate_retention_notices(db, *, owner_id=None, now=None, limit=500):
                 result = db.execute(insert(n).values(id=uuid4(), user_id=owner,
                     resource_type=kind, resource_id=resource_id, fallback_started_at=started,
                     threshold=threshold, created_at=now).on_conflict_do_nothing(
-                    constraint="uq_retention_notice_event"))
-                created += result.rowcount
+                    constraint="uq_retention_notice_event").returning(n.id))
+                # ORM execution with psycopg may report rowcount=-1. RETURNING
+                # emits one ID on insertion and none on a uniqueness conflict.
+                if result.scalar_one_or_none() is not None:
+                    created += 1
     db.commit()
     return {"created": created}
 
