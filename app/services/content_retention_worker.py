@@ -16,11 +16,11 @@ def retention_inventory(db, *, now=None):
         raise ValueError("Content retention must be 15 days.")
     categories = {
         "documents": select(Document).where(Document.is_deleted.is_(False),
-            Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None), Document.backup_status != "backed_up", Document.content_expired_at.is_(None)),
+            Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None), Document.drive_file_id.is_(None), Document.backup_status != "backed_up", Document.content_expired_at.is_(None)),
         "versions": select(DocumentFormatVersion).join(Document,
             Document.id == DocumentFormatVersion.document_id).where(
             Document.is_deleted.is_(False), DocumentFormatVersion.is_deleted.is_(False),
-            DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None),
+            DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None), DocumentFormatVersion.drive_file_id.is_(None),
             DocumentFormatVersion.backup_status != "backed_up", DocumentFormatVersion.content_expired_at.is_(None)),
         "custom_templates": select(LegalTemplateVersion).join(LegalTemplate).where(
             LegalTemplate.template_scope == "custom", LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None),
@@ -57,17 +57,18 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
     cutoff = now - timedelta(days=15)
     queries = (
         ("documents", Document, select(Document).where(
-            Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None),
+            Document.canonical_content_sha256.is_(None), Document.canonical_drive_file_id.is_(None), Document.drive_file_id.is_(None),
             Document.backup_status != "backed_up", Document.is_deleted.is_(False))),
         ("versions", DocumentFormatVersion, select(DocumentFormatVersion).where(
-            DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None),
+            DocumentFormatVersion.canonical_content_sha256.is_(None), DocumentFormatVersion.canonical_drive_file_id.is_(None), DocumentFormatVersion.drive_file_id.is_(None),
             DocumentFormatVersion.backup_status != "backed_up",
             DocumentFormatVersion.is_deleted.is_(False),
             DocumentFormatVersion.document_id.in_(select(Document.id).where(Document.is_deleted.is_(False))))),
         ("custom_templates", LegalTemplateVersion, select(LegalTemplateVersion).where(
             LegalTemplateVersion.template_id.in_(select(LegalTemplate.id).where(
                 LegalTemplate.template_scope == "custom")),
-            LegalTemplateVersion.canonical_content_sha256.is_(None))),
+            LegalTemplateVersion.canonical_content_sha256.is_(None),
+            LegalTemplateVersion.canonical_drive_file_id.is_(None))),
         ("audio", AudioRecording, select(AudioRecording).where(
             AudioRecording.file_data.is_not(None), AudioRecording.drive_file_id.is_(None),
             AudioRecording.backup_status != "backed_up", AudioRecording.is_deleted.is_(False))),
