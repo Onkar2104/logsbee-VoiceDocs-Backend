@@ -14,7 +14,9 @@ def storage_fields(row, *, system=False):
         status = "repository" if repository and digest else "legacy"
     elif digest and remote:
         status = "drive" if started is None else "verified"
-    elif getattr(row, "backup_status", None) == "backed_up":
+    elif digest or remote or getattr(row, "drive_file_id", None) or getattr(row, "backup_status", None) == "backed_up":
+        # Retention deliberately protects partial and legacy backup references.
+        # Do not advertise an expiration deadline until that state is resolved.
         status = "legacy"
     else:
         status = "pending"
