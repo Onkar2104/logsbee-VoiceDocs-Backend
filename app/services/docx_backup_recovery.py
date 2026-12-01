@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import logging
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import GoogleDriveConnection
@@ -95,7 +95,8 @@ def run_docx_recovery(db, *, owner_id=None, automatic=True, limit=25):
             model.content_expired_at.is_(None), model.fallback_created_at.is_not(None),
             model.backup_status != "backed_up", model.canonical_drive_file_id.is_not(None),
             model.canonical_content_sha256.is_not(None)
-        ).order_by(model.fallback_created_at, model.id).limit(limit)).all()
+        ).order_by(*( (func.random(),) if automatic and owner_id is None else
+                      (model.fallback_created_at, model.id) )).limit(limit)).all()
         for row_id, storage_owner in rows:
             result["total"] += 1
             try:
