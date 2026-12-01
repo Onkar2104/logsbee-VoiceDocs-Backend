@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 import app.models
 from app.db.base import Base
-from app.models.document import Document
+from app.models.document import Document, DocumentShare
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import AudioRecording, ContentRetentionNotice
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
@@ -59,7 +59,7 @@ def pg():
                     "SELECT set_config('search_path', format('%I, %I', "
                     "CAST(:schema AS text), CAST(:extension_schema AS text)), true)"
                 ), {"schema": schema, "extension_schema": extension_schema})
-            tables = {m.__table__ for m in (Document, DocumentFormatVersion, AudioRecording,
+            tables = {m.__table__ for m in (Document, DocumentShare, DocumentFormatVersion, AudioRecording,
                       ContentRetentionNotice, LegalTemplate, LegalTemplateVersion)}
             pending = list(tables)
             while pending:
@@ -234,4 +234,64 @@ def test_trash_preview_counts_cutoff_and_linked_content(pg, monkeypatch):
         assert db.query(AudioRecording).count() == 7
         assert db.get(Document, old).content == "keep"
         assert all(row.file_data == b"keep" for row in db.query(AudioRecording))
+    remote_delete.assert_not_called()
+
+
+def test_trash_cleanup_protects_primary_case_document(pg, monkeypatch):
+    from unittest.mock import Mock
+    from app.core.config import settings
+    from app.models.client import Client, ClientCase
+    from app.services.document_service import DocumentService, GoogleDriveService
+
+    owner, account, client_id, case_id = (uuid4() for _ in range(4))
+    template_id, version_id, protected_id, ordinary_id = (uuid4() for _ in range(4))
+    cutoff = NOW - timedelta(days=31)
+    remote_delete = Mock(side_effect=AssertionError("Protected Drive file must not be deleted"))
+    monkeypatch.setattr(GoogleDriveService, "delete_drive_file", remote_delete)
+    for flag in ("cron_enabled", "cron_trash_cleanup_enabled", "trash_cleanup_apply_enabled"):
+        monkeypatch.setattr(settings, flag, True)
+
+    with Session(pg) as db:
+        db.add(Client(id=client_id, account_id=account, first_name="Test",
+                      last_name="Client", phone_number="0000000000", created_by=owner))
+        db.add(LegalTemplate(id=template_id, name="Test primary template",
+                 template_key="test-primary", template_scope="system",
+                 template_kind="primary", legal_category="civil",
+                 case_type="test", document_type="petition"))
+        db.flush()
+        db.add(LegalTemplateVersion(id=version_id, template_id=template_id,
+                 version_number=1, language_code="en", content_html="test",
+                 field_schema={}))
+        db.flush()
+        db.add(ClientCase(id=case_id, account_id=account, client_id=client_id,
+                          case_title="Test case", case_type="test", created_by=owner))
+        db.flush()
+        db.add(Document(id=protected_id, owner_user_id=owner, account_id=account,
+                        client_id=client_id, case_id=case_id, source_type="template",
+                        template_version_id=version_id, is_primary_case_document=True,
+                        title="Protected primary document", content="preserve",
+                        is_deleted=True, deleted_at=cutoff, drive_file_id="protected-file"))
+        db.add(Document(id=ordinary_id, owner_user_id=owner, account_id=account,
+                        title="Ordinary expired document", content="expired",
+                        is_deleted=True, deleted_at=cutoff))
+        db.commit()
+
+    with Session(pg) as db:
+        preview = DocumentService.purge_expired_trash(db, now=NOW)
+        assert preview["candidates"]["documents"] == 1
+        # Test actual apply only against disposable fixture rows. Mock remote calls
+        # and the linked-backup helper, which normally commits Drive cleanup state.
+        helper = Mock(return_value=[])
+        monkeypatch.setattr(DocumentService, "_delete_document_drive_backups", helper)
+        result = DocumentService.purge_expired_trash(db, dry_run=False, now=NOW)
+        assert result["documents"] == 1
+        helper.assert_called_once()
+        assert helper.call_args.args[1].id == ordinary_id
+
+    with Session(pg) as db:
+        protected = db.get(Document, protected_id)
+        assert protected is not None
+        assert protected.content == "preserve"
+        assert protected.drive_file_id == "protected-file"
+        assert db.get(Document, ordinary_id) is None
     remote_delete.assert_not_called()
