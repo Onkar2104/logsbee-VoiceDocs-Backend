@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.models.google_drive import GoogleDriveConnection
 from app.services.template_content_storage import TemplateContentStorage
+from app.services.fallback_row_storage import has_mixed_plaintext
 
 log = logging.getLogger(__name__)
 FIELDS = TemplateContentStorage.FIELDS
@@ -43,6 +44,9 @@ def clear_verified_template(db, version_id, *, dry_run=True):
     template = db.get(LegalTemplate, version.template_id)
     if template is None or not eligible(template, version):
         return False
+    if has_mixed_plaintext(version, "legal_template_versions", FIELDS):
+        db.rollback()
+        return False
     before = state(template, version)
     template_id = template.id
     snapshot = before[-1]
@@ -62,6 +66,7 @@ def clear_verified_template(db, version_id, *, dry_run=True):
     current = db.scalar(select(LegalTemplateVersion).where(LegalTemplateVersion.id == version_id)
                         .with_for_update().execution_options(populate_existing=True))
     if (template is None or current is None or not eligible(template, current)
+            or has_mixed_plaintext(current, "legal_template_versions", FIELDS)
             or state(template, current) != before):
         db.rollback()
         return False
