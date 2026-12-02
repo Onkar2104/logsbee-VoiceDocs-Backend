@@ -63,8 +63,10 @@ class AuditedConsent:
 def audited_post(post, consent_check, model, url, **kwargs):
     """Check consent just before sending; log transport outcome, not body."""
     from time import monotonic
-    if consent_check is not None:
-        consent_check()
+    if not callable(consent_check):
+        from fastapi import HTTPException
+        raise HTTPException(403, "External AI processing requires an authorized organization policy check.")
+    consent_check()
     audit = consent_check if isinstance(consent_check, AuditedConsent) else None
     if audit is not None:
         audit.event("submitted", model=model)
