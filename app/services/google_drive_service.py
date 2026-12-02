@@ -142,7 +142,7 @@ class GoogleDriveService:
         response = GoogleDriveService._drive_request(
             "POST", f"{DRIVE_API}/files", token,
             params={"fields": "id"},
-            json={"name": "VoiceDocs Recordings", "mimeType": "application/vnd.google-apps.folder"},
+            json={"name": "DocsBee Recordings", "mimeType": "application/vnd.google-apps.folder"},
         )
         return response.json()["id"]
 
@@ -329,7 +329,7 @@ class GoogleDriveService:
         response = GoogleDriveService._drive_request(
             "POST", f"{DRIVE_API}/files", token,
             params={"fields": "id"},
-            json={"name": "VoiceDocs Documents", "mimeType": "application/vnd.google-apps.folder"},
+            json={"name": "DocsBee Documents", "mimeType": "application/vnd.google-apps.folder"},
         )
         connection.documents_folder_id = response.json()["id"]
         db.commit()
@@ -532,7 +532,7 @@ class GoogleDriveService:
 
     @staticmethod
     def delete_drive_file(db: Session, owner_user_id: str, drive_file_id: str) -> None:
-        """Permanently remove a VoiceDocs-owned backup from the document owner's Drive."""
+        """Permanently remove a DocsBee-owned backup from the document owner's Drive."""
         if not drive_file_id:
             return
         connection = GoogleDriveService.connection(db, owner_user_id)
