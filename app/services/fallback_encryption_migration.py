@@ -16,7 +16,7 @@ from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.services.fallback_payload_codec import read_field
 from app.services.fallback_row_storage import write_payload
 
-REVISION = "0042_workspace_security_events"
+REVISION = "0043_workspace_security_alerts"
 
 
 def categories():
