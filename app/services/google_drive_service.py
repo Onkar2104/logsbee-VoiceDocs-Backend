@@ -244,6 +244,7 @@ class GoogleDriveService:
         recording_id: uuid.UUID | None = None,
         *, preserve_fallback: bool = False,
     ) -> dict | None:
+        from app.services.audio_fallback_storage import audio_field, protect_audio, clear_audio_field
         if recording_id is not None:
             existing = db.scalar(select(AudioRecording).where(
                 AudioRecording.id == recording_id,
@@ -291,10 +292,11 @@ class GoogleDriveService:
                 AudioRecording.user_id == GoogleDriveService._user_id(user_id),
                 AudioRecording.is_deleted.is_(False),
             ).with_for_update().execution_options(populate_existing=True))
-            if item is None or item.content_expired_at is not None or item.file_data != audio:
+            if item is None or item.content_expired_at is not None or audio_field(item, "file_data") != audio:
                 raise HTTPException(409, "Recording changed during backup.")
         if item is None:
             item = AudioRecording(
+                id=uuid.uuid4(),
                 user_id=GoogleDriveService._user_id(user_id),
                 document_id=document_id,
                 file_name=remote.get("name", safe_name),
@@ -306,11 +308,13 @@ class GoogleDriveService:
             db.add(item)
         item.drive_file_id = remote["id"]
         if not preserve_fallback and (recording_id is None or settings.verified_content_cleanup_enabled):
-            item.file_data = None
+            clear_audio_field(item, "file_data")
             item.fallback_created_at = None
         elif recording_id is None:
             item.file_data = audio
             item.fallback_created_at = datetime.now(timezone.utc)
+        if recording_id is None:
+            protect_audio(item)
         item.backup_status = "backed_up"
         item.last_backup_at = datetime.now(timezone.utc)
         db.commit()
@@ -430,7 +434,7 @@ class GoogleDriveService:
     @staticmethod
     def recordings(db: Session, user_id: str, page: int = 1, page_size: int = 10) -> dict:
         user_uuid = GoogleDriveService._user_id(user_id)
-        base_query = select(AudioRecording).options(defer(AudioRecording.file_data)).where(
+        base_query = select(AudioRecording).options(defer(AudioRecording.file_data), defer(AudioRecording.file_data_encrypted)).where(
             AudioRecording.user_id == user_uuid, AudioRecording.is_deleted.is_(False))
         total_records = db.scalar(
             select(func.count()).select_from(AudioRecording).where(AudioRecording.user_id == user_uuid, AudioRecording.is_deleted.is_(False))
@@ -455,6 +459,7 @@ class GoogleDriveService:
 
     @staticmethod
     def backup_recording(db: Session, user_id: str, recording_id: uuid.UUID, *, preserve_fallback: bool = False) -> dict:
+        from app.services.audio_fallback_storage import audio_field, clear_audio_field
         item = db.scalar(select(AudioRecording).where(
             AudioRecording.id == recording_id,
             AudioRecording.user_id == GoogleDriveService._user_id(user_id),
@@ -465,10 +470,10 @@ class GoogleDriveService:
         if item.content_expired_at is not None:
             raise HTTPException(410, "Recording content has expired.")
         if item.backup_status == "backed_up" and item.drive_file_id:
-            if item.file_data is not None:
+            if audio_field(item, "file_data") is not None:
                 # Older backups retained audio bytes. Verify the actual remote bytes
                 # before clearing the fallback, never trust the status alone.
-                snapshot = item.file_data
+                snapshot = audio_field(item, "file_data")
                 file_id = item.drive_file_id
                 connection = GoogleDriveService.connection(db, user_id)
                 if not connection:
@@ -485,23 +490,23 @@ class GoogleDriveService:
                     AudioRecording.is_deleted.is_(False),
                 ).with_for_update().execution_options(populate_existing=True))
                 if (current is None or current.content_expired_at is not None
-                        or current.drive_file_id != file_id or current.file_data != snapshot):
+                        or current.drive_file_id != file_id or audio_field(current, "file_data") != snapshot):
                     db.rollback()
                     raise HTTPException(409, "Recording changed during verification.")
                 if not preserve_fallback and settings.verified_content_cleanup_enabled:
-                    current.file_data = None
+                    clear_audio_field(current, "file_data")
                     current.fallback_created_at = None
                 db.commit()
             from app.services.audio_transcript_storage import backup_transcript_best_effort
             status = None if preserve_fallback else backup_transcript_best_effort(db, user_id, recording_id)
             return {"backup_status": "backed_up", "transcript_backup_status": status,
                     "message": "Recording is already backed up."}
-        if item.file_data is None:
+        if audio_field(item, "file_data") is None:
             raise HTTPException(status_code=409, detail="The database copy of this recording is unavailable.")
         saved = GoogleDriveService.upload_recording(
-            db=db, user_id=user_id, audio=item.file_data, filename=item.file_name,
+            db=db, user_id=user_id, audio=audio_field(item, "file_data"), filename=item.file_name,
             mime_type=item.mime_type, duration=item.duration_seconds,
-            language=item.language, transcript=item.transcript,
+            language=item.language, transcript=audio_field(item, "transcript"),
             document_id=item.document_id, recording_id=item.id,
             preserve_fallback=preserve_fallback,
         )
@@ -519,8 +524,8 @@ class GoogleDriveService:
             raise HTTPException(status_code=404, detail="Recording not found.")
         if item.content_expired_at is not None:
             raise HTTPException(410, "Recording content has expired.")
-        if item.file_data is not None:
-            return item.file_data, item.file_name, item.mime_type
+        if audio_field(item, "file_data") is not None:
+            return audio_field(item, "file_data"), item.file_name, item.mime_type
         connection = GoogleDriveService.connection(db, user_id)
         if not connection or not item.drive_file_id:
             raise HTTPException(status_code=409, detail="Recording is not backed up and its database copy is unavailable.")
