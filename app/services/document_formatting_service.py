@@ -26,37 +26,9 @@ logger = logging.getLogger(__name__)
 
 
 def _log_gemini_rate_limit(response: httpx.Response, model: str) -> None:
-    """Log limited provider diagnostics without exposing credentials or request data."""
-    provider_status = None
-    provider_message = "Provider returned a non-JSON error response."
-    try:
-        payload = response.json()
-        error = payload.get("error", {}) if isinstance(payload, dict) else {}
-        if isinstance(error, dict):
-            provider_status = error.get("status")
-            message = error.get("message")
-            if isinstance(message, str):
-                provider_message = message[:500]
-    except (ValueError, TypeError):
-        pass
-
-    api_key = settings.gemini_api_key
-    if isinstance(api_key, str) and api_key:
-        provider_message = provider_message.replace(api_key, "[REDACTED]")
-    provider_message = re.sub(
-        r"(?i)(key|token|authorization)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
-        provider_message,
-    )
-    retry_after = response.headers.get("Retry-After")
-    logger.warning(
-        "Gemini rate limit received (model=%s, http_status=%s, provider_status=%s, retry_after=%s, provider_message=%s)",
-        model,
-        response.status_code,
-        provider_status,
-        retry_after,
-        provider_message,
-    )
+    """Never log provider bodies, messages or response headers."""
+    logger.warning("Gemini rate limit received (model=%s, http_status=%s)",
+                   model, response.status_code)
 
 
 GEMINI_MODEL = "gemini-3.8-flash"
@@ -883,12 +855,11 @@ class DocumentFormattingService:
                             primary_failure_status = 503
                         retry_after = candidate_response.headers.get("Retry-After")
                         logger.warning(
-                            "Gemini returned a transient provider error (model=%s, status=%s, attempt=%s, elapsed_ms=%s, retry_after=%s)",
+                            "Gemini returned a transient provider error (model=%s, status=%s, attempt=%s, elapsed_ms=%s, )",
                             model,
                             candidate_response.status_code,
                             attempt + 1,
                             elapsed_ms,
-                            retry_after,
                         )
                         if attempt + 1 < max_attempts:
                             try:
@@ -935,7 +906,7 @@ class DocumentFormattingService:
             # Log diagnostic metadata only. Never log transcript text, API keys,
             # request payloads, or provider response bodies.
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
-            logger.exception(
+            logger.warning(
                 "Gemini document formatting failed (exception_type=%s, provider_status=%s)",
                 type(exc).__name__,
                 status_code,
