@@ -14,6 +14,8 @@ on:
           - retention-notifications
           - trash-cleanup
           - payment-reminders
+          - security-alerts
+          - security-cleanup
   schedule:
 @@SCHEDULES@@
 
@@ -50,7 +52,7 @@ jobs:
             esac
           fi
           case "$job" in
-            backup|expire-content|payment-reminders|retention-notifications|trash-cleanup) ;;
+            backup|expire-content|payment-reminders|retention-notifications|trash-cleanup|security-alerts|security-cleanup) ;;
             *) echo "Invalid job"; exit 1 ;;
           esac
           if [[ "$BACKEND_URL" != https://* || ${#CRON_SECRET} -lt 32 ]]; then
