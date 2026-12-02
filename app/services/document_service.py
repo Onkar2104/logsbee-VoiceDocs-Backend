@@ -348,13 +348,14 @@ class DocumentService:
                 if snapshot is not None and not isinstance(snapshot, str):
                     raise HTTPException(502, "Invalid canonical document field snapshot.")
                 set_committed_value(document, "template_values_snapshot", snapshot)
-        elif not document.content and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id and document.fallback_created_at is None:
+        elif not document.content and getattr(document, "content_encrypted", None) is None and document.drive_file_id and document.backup_status == "backed_up" and not document.canonical_drive_file_id and document.fallback_created_at is None:
             try:
-                document.content = GoogleDriveService.download_document(
+                from sqlalchemy.orm.attributes import set_committed_value
+                content = GoogleDriveService.download_document(
                     db, str(document.owner_user_id), document.drive_file_id
                 )
-                # Backfill legacy Drive-only documents into the database once.
-                db.commit()
+                # Hydrate only; a read must not create a new plaintext database copy.
+                set_committed_value(document, "content", content)
             except HTTPException:
                 if not document.content:
                     raise
@@ -398,7 +399,13 @@ class DocumentService:
                 raise HTTPException(status_code=409, detail="Connect Google Drive to back up this document.")
             document.drive_file_id = remote["id"]
             document.drive_web_view_link = remote.get("webViewLink") or document.drive_web_view_link
-            if getattr(document, "content_encrypted", None) is None:
+            if (settings.fallback_content_encryption_enabled
+                    and document.fallback_created_at is not None):
+                from app.services.fallback_row_storage import write_payload
+                write_payload(settings, document, "documents", {"content": original_content})
+            elif (not settings.fallback_content_encryption_enabled
+                    and getattr(document, "content_encrypted", None) is None
+                    and document.fallback_created_at is not None):
                 document.content = original_content
             document.backup_status = "backed_up"
             document.last_backup_at = datetime.now(timezone.utc)
