@@ -1,3 +1,4 @@
+from functools import partial
 import json
 from unittest.mock import Mock
 
@@ -42,7 +43,7 @@ def test_provider_success_returns_classified_layout(monkeypatch):
         json={"candidates": [{"content": {"parts": [{"text": json.dumps(plan)}]}}]})
     post = Mock(return_value=response)
     monkeypatch.setattr(service.httpx, "post", post)
-    structured, html = Formatter.format_transcript(SOURCE, legal_context=CONTEXT, template_improvement=True)
+    structured, html = partial(Formatter.format_transcript, consent_check=lambda: None)(SOURCE, legal_context=CONTEXT, template_improvement=True)
     assert not structured["formatting_fallback"]
     assert service.sanitize_editor_html(html)[1] == SOURCE
     assert "layout" in post.call_args.kwargs["json"]["generationConfig"]["responseSchema"]["properties"]
@@ -60,7 +61,7 @@ def test_provider_failure_uses_local_layout(monkeypatch, failure):
     else:
         post = Mock(return_value=httpx.Response(200, request=request, json={}))
     monkeypatch.setattr(service.httpx, "post", post)
-    structured, html = Formatter.format_transcript(SOURCE, legal_context=CONTEXT, template_improvement=True)
+    structured, html = partial(Formatter.format_transcript, consent_check=lambda: None)(SOURCE, legal_context=CONTEXT, template_improvement=True)
     assert structured["formatting_fallback"]
     assert service.sanitize_editor_html(html)[1] == SOURCE
 
