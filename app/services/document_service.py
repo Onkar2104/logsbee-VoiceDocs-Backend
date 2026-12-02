@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -384,20 +385,21 @@ class DocumentService:
             db.commit()
         if not document.canonical_content_sha256:
             cls._backup_canonical_content(db, document)
+        from app.services.audio_fallback_storage import audio_field
         audio_items = db.query(AudioRecording).filter(
             AudioRecording.document_id == document.id,
             AudioRecording.is_deleted.is_(False),
-            AudioRecording.file_data.isnot(None),
+            or_(AudioRecording.file_data.isnot(None), AudioRecording.file_data_encrypted.isnot(None)),
             AudioRecording.backup_status != "backed_up",
         ).all()
         audio_backed_up = 0
         for audio in audio_items:
             try:
                 saved = GoogleDriveService.upload_recording(
-                    db=db, user_id=str(audio.user_id), audio=audio.file_data or b"",
+                    db=db, user_id=str(audio.user_id), audio=audio_field(audio, "file_data") or b"",
                     filename=audio.file_name, mime_type=audio.mime_type,
                     duration=audio.duration_seconds, language=audio.language,
-                    transcript=audio.transcript, document_id=document.id, recording_id=audio.id,
+                    transcript=audio_field(audio, "transcript"), document_id=document.id, recording_id=audio.id,
                 )
                 if saved:
                     audio_backed_up += 1
