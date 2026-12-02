@@ -59,9 +59,19 @@ class TemplateContentStorage:
             db, owner_id, file_id, expected_sha256))
 
     @classmethod
+    def local_payload(cls, version):
+        from app.core.config import settings
+        from app.services.fallback_payload_codec import read_field
+        return {field: read_field(
+            settings, "legal_template_versions", version.id, field,
+            plaintext=getattr(version, field, None),
+            envelope=getattr(version, field + "_encrypted", None),
+        ) if getattr(version, field + "_encrypted", None) is not None
+            else getattr(version, field, None) for field in cls.FIELDS}
+
+    @classmethod
     def upload_custom(cls, db, owner_id, version):
-        payload = {"schema_version": 1, **{
-            field: getattr(version, field) for field in cls.FIELDS}}
+        payload = {"schema_version": 1, **cls.local_payload(version)}
         cls.validate(payload)
         return DriveContentStorage.upload(db, owner_id, version.id, payload)
 
@@ -81,8 +91,7 @@ class TemplateContentStorage:
                 if not owner:
                     raise HTTPException(502, "Custom template storage metadata is incomplete.")
                 return cls.drive_content(db, owner, file_id, digest)
-        return cls.validate({"schema_version": 1, **{
-            field: getattr(version, field, None) for field in cls.FIELDS}})
+        return cls.validate({"schema_version": 1, **cls.local_payload(version)})
 
     @classmethod
     def hydrate(cls, db, template, version):
