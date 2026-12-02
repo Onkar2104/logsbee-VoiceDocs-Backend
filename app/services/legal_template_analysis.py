@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.config import settings
+from app.services.ai_security_audit import audited_post
 from app.schemas.legal_template_fields import PROFILE_FIELDS, CASE_FIELDS
 from app.services.document_formatting_service import GEMINI_MODEL
 from app.services.legal_template_languages import normalize_language
@@ -159,10 +160,8 @@ def analyze_template(html: str, language: str, *, consent_check=None):
     last_status = 502
     for index, (model, request_timeout) in enumerate(attempts):
         started_at = time.monotonic()
-        if consent_check is not None:
-            consent_check()
         try:
-            response = httpx.post(
+            response = audited_post(httpx.post, consent_check, model,
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json=payload, timeout=request_timeout)
