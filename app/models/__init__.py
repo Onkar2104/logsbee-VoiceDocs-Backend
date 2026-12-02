@@ -56,3 +56,6 @@ __all__ += ["OrganizationAIPolicy"]
 
 from app.models.security_event import SecurityEvent
 __all__ += ["SecurityEvent"]
+
+from app.models.workspace_security_delivery import WorkspaceSecurityDelivery
+__all__ += ["WorkspaceSecurityDelivery"]
