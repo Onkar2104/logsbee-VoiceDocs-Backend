@@ -17,6 +17,18 @@ from app.services.template_content_storage import TemplateContentStorage
 log = logging.getLogger(__name__)
 
 
+def _backup_payload(model, row, fields):
+    if model is DocumentFormatVersion:
+        from app.services.formatted_fallback_storage import read_version
+        values = read_version(row)
+        return {name: values[name] for name in fields}
+    if model is Document:
+        from app.services.document_fallback_storage import read_document_payload
+        values = read_document_payload(settings, row)
+        return {name: values[name] for name in fields}
+    return {name: getattr(row, name) for name in fields}
+
+
 def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     row = db.get(model, row_id)
     if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
@@ -37,7 +49,7 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
             return False
     if row.fallback_created_at is None:
         return bool(row.canonical_content_sha256 and row.canonical_drive_file_id)
-    snapshot = deepcopy({name: getattr(row, name) for name in fields})
+    snapshot = deepcopy(_backup_payload(model, row, fields))
     original_refs = (row.canonical_drive_file_id, row.canonical_content_sha256)
     if row.canonical_content_sha256 and row.canonical_drive_file_id:
         # A matching digest alone is not enough if a different writer edited the row.
@@ -71,8 +83,7 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
             return False
     current = db.scalar(select(model).where(model.id == row_id)
                         .with_for_update().execution_options(populate_existing=True))
-    if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or any(
-            getattr(current, name) != value for name, value in snapshot.items()):
+    if current is None or getattr(current, "is_deleted", False) or current.content_expired_at is not None or current.fallback_created_at != fallback_age or _backup_payload(model, current, fields) != snapshot:
         db.rollback()
         return False
     if (current.canonical_drive_file_id, current.canonical_content_sha256) != original_refs:
