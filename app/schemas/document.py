@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class DocumentMetadata(BaseModel):
@@ -54,6 +54,7 @@ class DocumentResponse(BaseModel):
     shared_by_user_id: uuid.UUID | None = None
     shared_by_name: str | None = None
     can_edit: bool = False
+    can_export: bool = False
     source_type: str = "regular"
     template_version_id: uuid.UUID | None = None
     template_review_status: str | None = None
@@ -73,6 +74,11 @@ class DocumentShareCreate(BaseModel):
     user_id: uuid.UUID
 
 
+class ExportPermissionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    can_export: StrictBool
+
+
 class EditRequestDecision(BaseModel):
     decision: Literal["approved", "rejected"]
 
@@ -83,6 +89,7 @@ class DocumentShareResponse(BaseModel):
     shared_with_user_id: uuid.UUID
     shared_by_user_id: uuid.UUID
     edit_request_status: str
+    can_export: bool = False
     edit_approved_by: uuid.UUID | None
     edit_approved_at: datetime | None
     created_at: datetime
