@@ -1,3 +1,4 @@
+from functools import partial
 import os
 
 # The application settings object is loaded at import time.
@@ -98,7 +99,7 @@ def test_embedded_images_keep_their_original_position_after_formatting(monkeypat
             })}]}}]}
 
     monkeypatch.setattr(httpx, "post", lambda *_args, **_kwargs: FormattedResponse())
-    _, formatted_html = DocumentFormattingService.format_transcript(source)
+    _, formatted_html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(source)
     restored = DocumentFormattingService.restore_embedded_images(formatted_html, images)
 
     assert restored.index("Before image") < restored.index("<img") < restored.index("After image")
@@ -287,7 +288,7 @@ def test_formatting_requires_server_api_key(monkeypatch):
 
     monkeypatch.setattr(settings, "gemini_api_key", "")
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript("Meeting notes")
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
     assert error.value.status_code == 503
 
 
@@ -313,7 +314,7 @@ def test_formatting_maps_gemini_rate_limit_to_retryable_error(monkeypatch, caplo
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: RateLimitedResponse())
     with caplog.at_level(logging.WARNING, logger="app.services.document_formatting_service"):
         with pytest.raises(HTTPException) as error:
-            DocumentFormattingService.format_transcript("Meeting notes")
+            partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     assert error.value.status_code == 429
     assert "Gemini rate limit received" in caplog.text
@@ -355,7 +356,7 @@ def test_formatting_retries_one_read_timeout_then_succeeds(monkeypatch):
         return SuccessResponse()
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result, html = DocumentFormattingService.format_transcript("Meeting notes")
+    result, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     assert calls["count"] == 2
     assert result["blocks"][0]["text"] == "Timeout retry worked"
@@ -395,7 +396,7 @@ def test_formatting_uses_stable_flash_fallback_after_primary_503(monkeypatch):
         return Response(200)
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result, html = DocumentFormattingService.format_transcript("Meeting notes")
+    result, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     assert len(calls) == 3
     assert all("gemini-3.8-flash" in url for url in calls[:2])
@@ -434,7 +435,7 @@ def test_formatting_retries_transient_gemini_503_then_succeeds(monkeypatch):
         return Response(503 if calls["count"] < 3 else 200)
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result, html = DocumentFormattingService.format_transcript("Meeting notes")
+    result, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     assert calls["count"] == 3
     assert result["blocks"][0]["text"] == "Formatted successfully"
@@ -457,7 +458,7 @@ def test_formatting_returns_retryable_503_after_transient_retries(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", unavailable)
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript("Meeting notes")
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     # Two primary-model attempts plus both fallback-model attempts.
     assert calls["count"] == 4
@@ -495,7 +496,7 @@ def test_formatting_tries_last_resort_model_after_fallback_timeout(monkeypatch):
         return SuccessResponse()
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result, html = DocumentFormattingService.format_transcript("Meeting notes")
+    result, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
 
     assert len(calls) == 4
     assert "gemini-3.5-flash-lite" in calls[-1]
@@ -514,7 +515,7 @@ def test_formatting_handles_provider_timeout_without_exposing_source(monkeypatch
 
     monkeypatch.setattr(httpx, "post", timeout)
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript("private transcript text")
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("private transcript text")
     assert error.value.status_code == 502
     assert "private transcript text" not in error.value.detail
 
@@ -536,7 +537,7 @@ def test_formatting_rejects_malformed_provider_response(monkeypatch):
 
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: InvalidResponse())
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript("Meeting notes")
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Meeting notes")
     assert error.value.status_code == 502
 
 
@@ -669,7 +670,7 @@ def test_gemini_primary_timeouts_attempt_fallback_model(monkeypatch):
         return FormattedResponse()
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    structured, html = DocumentFormattingService.format_transcript("Original text")
+    structured, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Original text")
 
     assert len(calls) == 3
     assert "gemini-3.8-flash:generateContent" in calls[0]
@@ -713,7 +714,7 @@ def test_gemini_primary_service_unavailable_retries_then_uses_fallback(monkeypat
         return Response(503 if len(calls) <= 2 else 200)
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    structured, _ = DocumentFormattingService.format_transcript("Original text")
+    structured, _ = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("Original text")
 
     assert len(calls) == 3
     assert "gemini-3.6-flash:generateContent" in calls[-1]
@@ -753,7 +754,7 @@ def test_legal_formatting_prompt_requires_selected_document_type_outline(monkeyp
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "family-matrimonial-law", "divorce-petition-draft")
-    DocumentFormattingService.format_transcript("लग्नाची माहिती आणि घटस्फोटाची मागणी", legal_context=context)
+    partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("लग्नाची माहिती आणि घटस्फोटाची मागणी", legal_context=context)
 
     prompt = captured["systemInstruction"]["parts"][0]["text"]
     assert "Divorce Petition Draft" in prompt
@@ -803,7 +804,7 @@ def test_legal_formatting_prompt_preserves_all_source_details_and_separate_relie
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "family-matrimonial-law", "divorce-petition-draft")
-    DocumentFormattingService.format_transcript(source, legal_context=context)
+    partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(source, legal_context=context)
 
     instruction = captured["payload"]["systemInstruction"]["parts"][0]["text"]
     assert "NOT summarization" in instruction
@@ -1011,7 +1012,7 @@ def test_divorce_petition_prompt_targets_gemini_style_structure_without_legal_as
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "family-matrimonial-law", "divorce-petition-draft")
-    DocumentFormattingService.format_transcript(
+    partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         "राहुल शर्मा पुणे येथे राहतो.", legal_context=context
     )
 
@@ -1096,7 +1097,7 @@ def test_legal_formatting_retries_once_when_model_changes_source_wording(monkeyp
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "family-matrimonial-law", "divorce-petition-draft")
-    structured, html = DocumentFormattingService.format_transcript(source, legal_context=context)
+    structured, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(source, legal_context=context)
 
     assert len(calls) == 2
     assert "STRICT CORRECTION" in calls[1]["systemInstruction"]["parts"][0]["text"]
@@ -1136,7 +1137,7 @@ def test_legal_formatting_uses_verbatim_fallback_when_corrective_retry_fails(mon
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "family-matrimonial-law", "divorce-petition-draft")
-    structured, html = DocumentFormattingService.format_transcript(source, legal_context=context)
+    structured, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(source, legal_context=context)
 
     factual_blocks = [
         block["text"] for block in structured["blocks"]
@@ -1188,7 +1189,7 @@ def test_gemini_fallback_timeout_preserves_primary_failure_classification(
     monkeypatch.setattr(httpx, "post", fake_post)
 
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript("A short source document.")
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)("A short source document.")
 
     assert error.value.status_code == expected_status
     assert len(calls) == 4
@@ -1320,7 +1321,7 @@ def test_general_ai_drafting_rewrites_narration_and_tracks_all_source_segments(m
         return SuccessResponse()
 
     monkeypatch.setattr(httpx, "post", fake_post)
-    result, html = DocumentFormattingService.format_transcript(
+    result, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         source,
         document_mode="draft",
         document_title="बैठकीचा अहवाल",
@@ -1361,7 +1362,7 @@ def test_general_ai_drafting_rejects_output_that_drops_a_source_segment(monkeypa
             })}]}}]}
 
     monkeypatch.setattr(httpx, "post", lambda *_args, **_kwargs: InvalidResponse())
-    result, _html = DocumentFormattingService.format_transcript(
+    result, _html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         "First fact. Second fact.",
         document_mode="draft",
     )
