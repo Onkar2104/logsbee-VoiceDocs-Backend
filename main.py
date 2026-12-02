@@ -38,10 +38,10 @@ async def _purge_expired_trash_periodically():
         try:
             result = DocumentService.purge_expired_trash(db)
             if any(result.values()):
-                logger.info("Expired VoiceDocs Trash items permanently deleted: %s", result)
+                logger.info("Expired DocsBee Trash items permanently deleted: %s", result)
         except Exception:
             db.rollback()
-            logger.exception("Scheduled VoiceDocs Trash cleanup failed")
+            logger.exception("Scheduled DocsBee Trash cleanup failed")
         finally:
             db.close()
         await asyncio.sleep(3600)
@@ -94,4 +94,4 @@ app.include_router(preferences_router, prefix=settings.api_v1_prefix)
 
 @app.get("/", tags=["Root"])
 def root() -> dict[str, str]:
-    return {"message": "Welcome to VoiceDocs API", "docs": "/docs"}
+    return {"message": "Welcome to DocsBee API", "docs": "/docs"}
