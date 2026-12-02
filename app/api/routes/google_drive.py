@@ -15,6 +15,7 @@ from app.services.document_service import DocumentService
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.google_drive_service import GoogleDriveService
 from app.services.audio_transcript_storage import read_transcript, transcript_status
+from app.services.audio_fallback_storage import audio_field, protect_audio
 from app.services.content_retention_notices import active_notices, generate_retention_notices
 from app.models.google_drive import ContentRetentionNotice
 from sqlalchemy import select, func, update
@@ -211,7 +212,7 @@ def recording_transcript_fields(item):
     """Serialize local metadata without contacting Google Drive."""
     status = transcript_status(item)
     expired = item.transcript_expired_at is not None
-    value = None if expired else item.transcript
+    value = None if expired else audio_field(item, "transcript")
     remote = bool(item.transcript_drive_file_id and item.transcript_sha256)
     return {"transcript": value, "transcript_backup_status": status,
             "transcript_available": not expired and (value is not None or remote),
@@ -378,6 +379,7 @@ def upload_recording(
     if saved is None:
         from app.models.google_drive import AudioRecording
         item = AudioRecording(
+            id=uuid.uuid4(),
             user_id=GoogleDriveService._user_id(user.id),
             document_id=document_id,
             drive_file_id=None,
@@ -391,6 +393,7 @@ def upload_recording(
             transcript=transcript,
             transcript_fallback_created_at=datetime.now(timezone.utc) if transcript is not None else None,
         )
+        protect_audio(item)
         db.add(item)
         db.commit()
         db.refresh(item)
