@@ -13,6 +13,16 @@ log = logging.getLogger(__name__)
 FIELDS = {Document: ("content", "template_values_snapshot"), DocumentFormatVersion: ("content_json", "content_html")}
 
 
+def _content_payload(model, row):
+    if model is Document:
+        from app.services.document_fallback_storage import read_document_payload
+        values = read_document_payload(settings, row)
+    else:
+        from app.services.formatted_fallback_storage import read_version
+        values = read_version(row)
+    return {key: values[key] for key in FIELDS[model]}
+
+
 def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
     if model not in FIELDS:
         raise ValueError("Unsupported cleanup resource.")
@@ -28,7 +38,7 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
     if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
         return False
     fields = FIELDS[model]
-    snapshot = {"schema_version": 1, **{key: getattr(row, key) for key in fields}}
+    snapshot = {"schema_version": 1, **_content_payload(model, row)}
     file_id, digest, age = row.canonical_drive_file_id, row.canonical_content_sha256, row.fallback_created_at
     # Remote helpers may commit; verify before acquiring the final database locks.
     payload = DriveContentStorage.download(db, owner_id, file_id, digest)
@@ -53,7 +63,7 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
             or current.fallback_created_at != age or current.canonical_drive_file_id != file_id
             or current.canonical_content_sha256 != digest
             or (model is DocumentFormatVersion and current.document_id != parent_id)
-            or any(getattr(current, key) != snapshot[key] for key in fields)):
+            or _content_payload(model, current) != {key: snapshot[key] for key in fields}):
         db.rollback()
         return False
     if dry_run:
@@ -65,6 +75,8 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
     else:
         current.content_json = {}
         current.content_html = ""
+    for field in fields:
+        setattr(current, field + "_encrypted", None)
     current.fallback_created_at = None
     db.commit()
     return True
