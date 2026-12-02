@@ -32,6 +32,8 @@ def emit_ai_event(operation, status, *, account_id=None, actor_id=None, model=No
         "duration_ms": duration_ms if type(duration_ms) is int and duration_ms >= 0 else None,
     }
     logger.info("%s", json.dumps(event, separators=(",", ":")))
+    from app.services.workspace_security_events import persist_event
+    persist_event(event)
 
 
 class AuditedConsent:
