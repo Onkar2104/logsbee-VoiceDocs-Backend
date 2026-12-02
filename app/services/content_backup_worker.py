@@ -178,14 +178,14 @@ def run_backup(db, *, owner_id=None, automatic=True, limit=25):
                 for rid, creator, storage_owner in templates)
     audio_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
-        AudioRecording.content_expired_at.is_(None), AudioRecording.file_data.is_not(None),
+        AudioRecording.content_expired_at.is_(None), or_(AudioRecording.file_data.is_not(None), AudioRecording.file_data_encrypted.is_not(None)),
     )
     audio_query = audio_query.where(or_(AudioRecording.drive_file_id.is_(None),
                                         AudioRecording.backup_status != "backed_up"))
     audio = db.execute(audio_query.order_by(*batch_order(AudioRecording.created_at, AudioRecording.id)).limit(limit)).all()
     transcript_query = select(AudioRecording.id, AudioRecording.user_id).where(
         AudioRecording.user_id.in_(eligible), AudioRecording.is_deleted.is_(False),
-        AudioRecording.transcript_expired_at.is_(None), AudioRecording.transcript.is_not(None))
+        AudioRecording.transcript_expired_at.is_(None), or_(AudioRecording.transcript.is_not(None), AudioRecording.transcript_encrypted.is_not(None)))
     transcript_query = transcript_query.where(or_(AudioRecording.transcript_sha256.is_(None),
                                                   AudioRecording.transcript_drive_file_id.is_(None)))
     transcripts = db.execute(transcript_query.order_by(*batch_order(
