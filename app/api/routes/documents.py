@@ -19,10 +19,11 @@ from app.api.dependencies.current_user import get_access_token, get_current_user
 from app.db.session import get_db
 from app.schemas.document import (
     DocumentCreate, DocumentUpdate, DocumentResponse, DocumentAssociation, DocumentAssociationResponse,
-    DocumentShareCreate, DocumentShareResponse, EditRequestDecision,
+    DocumentShareCreate, DocumentShareResponse, EditRequestDecision, ExportPermissionUpdate,
 )
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.document_service import DocumentService
+from app.services.document_export_policy import can_export, require_export, set_export_permission
 from app.services.formatted_fallback_storage import read_version, protect_version
 from app.services.document_fallback_storage import read_document_payload
 from app.core.config import settings
@@ -68,6 +69,12 @@ def _stage_version_content(db, document, version):
         return False
 
 
+@router.post("/{document_id}/export/pdf/authorize")
+def authorize_pdf_export(document_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    require_export(db, document_id, user, "pdf")
+    return {"authorized": True}
+
+
 @router.post("/{document_id}/export/docx")
 def export_document_docx(
     document_id: uuid.UUID,
@@ -76,7 +83,7 @@ def export_document_docx(
     user: LogsbeeUserContext = Depends(get_current_user),
 ):
     """Build a fresh Word-compatible DOCX package from the authorized document HTML."""
-    document = DocumentService._get_visible_document(db, document_id, user)
+    document = require_export(db, document_id, user, "docx")
     content_html = payload.get("content_html") if isinstance(payload, dict) else None
     if not isinstance(content_html, str):
         raise HTTPException(status_code=422, detail="Document content must be HTML text.")
@@ -630,8 +637,12 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
 
     association = DocumentAssociationService.get(db, user, document.id)
     can_manage = DocumentAssociationService.can_manage(document, user)
+    export_allowed = can_export(db, document, user)
+    if not export_allowed:
+        response = response.model_copy(update={"drive_web_view_link": None})
     metadata = {
         "can_edit": can_edit,
+        "can_export": export_allowed,
         "can_delete": can_manage and not document.is_primary_case_document,
         "can_manage_association": association["can_manage"],
         "association_hidden": association["association_hidden"],
@@ -689,6 +700,11 @@ def decide_edit_access(document_id: uuid.UUID, target_user_id: uuid.UUID, data: 
 @router.get("/{document_id}/shares", response_model=list[DocumentShareResponse])
 def list_document_shares(document_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     return DocumentService.list_shares(db, document_id, user)
+
+
+@router.patch("/{document_id}/shares/{target_user_id}/export", response_model=DocumentShareResponse)
+def update_share_export(document_id: uuid.UUID, target_user_id: uuid.UUID, data: ExportPermissionUpdate, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
+    return set_export_permission(db, document_id, target_user_id, data.can_export, user)
 
 
 @router.delete("/{document_id}/shares/{target_user_id}")
