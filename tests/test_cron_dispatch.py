@@ -123,3 +123,39 @@ def test_payment_requires_worker_flag(context, monkeypatch):
     monkeypatch.setattr(jobs.settings, "payment_reminder_worker_enabled", True)
     assert jobs.run_job("payment-reminders", auth)["status"] == "finished"
     worker.assert_called_once_with()
+
+
+@pytest.mark.parametrize("job,flag", [
+    ("security-alerts", "workspace_security_alerts_enabled"),
+    ("security-cleanup", "workspace_security_cleanup_enabled"),
+])
+def test_security_job_requires_enabled_flag(context, monkeypatch, job, flag):
+    engine, _, session, auth = context
+    monkeypatch.setattr(jobs.settings, "workspace_security_events_enabled", True)
+    monkeypatch.setattr(jobs.settings, flag, False)
+    with pytest.raises(HTTPException) as error:
+        jobs.run_job(job, auth)
+    assert error.value.status_code == 503
+    engine.connect.assert_not_called()
+    session.assert_not_called()
+
+
+@pytest.mark.parametrize("job,flag,module,function", [
+    ("security-alerts", "workspace_security_alerts_enabled", "workspace_security_notifications", "run_cycle"),
+    ("security-cleanup", "workspace_security_cleanup_enabled", "workspace_security_retention", "cleanup_security_events"),
+])
+def test_security_job_dispatch_and_shared_lock(context, monkeypatch, job, flag, module, function):
+    from importlib import import_module
+    _, lock, session, auth = context
+    monkeypatch.setattr(jobs.settings, "workspace_security_events_enabled", True)
+    monkeypatch.setattr(jobs.settings, flag, True)
+    worker = Mock(return_value={"processed": 0})
+    monkeypatch.setattr(import_module("app.services." + module), function, worker)
+    assert jobs.LOCKS["security-alerts"] == jobs.LOCKS["security-cleanup"]
+    lock.execute.return_value.scalar.return_value = False
+    assert jobs.run_job(job, auth)["status"] == "already_running"
+    worker.assert_not_called()
+    lock.execute.return_value.scalar.return_value = True
+    assert jobs.run_job(job, auth)["status"] == "finished"
+    worker.assert_called_once_with(session.return_value.__enter__.return_value, dry_run=False)
+    assert "pg_advisory_unlock" in str(lock.execute.call_args.args[0])
