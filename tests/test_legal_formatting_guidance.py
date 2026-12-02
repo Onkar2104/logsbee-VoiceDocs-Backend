@@ -1,3 +1,4 @@
+from functools import partial
 """Coverage tests for document-type-specific legal formatting guidance."""
 
 import json
@@ -169,7 +170,7 @@ def test_format_transcript_uses_structured_family_fallback_after_retry_fails(
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", category_id, document_type_id)
 
-    structured, html = DocumentFormattingService.format_transcript(
+    structured, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         source, legal_context=context
     )
 
