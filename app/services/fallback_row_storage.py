@@ -48,3 +48,25 @@ def write_payload(settings, row, table, values):
     for field, (plaintext, envelope) in staged.items():
         setattr(row, field, plaintext)
         setattr(row, field + "_encrypted", envelope)
+
+
+def has_mixed_plaintext(row, table, fields):
+    """Conservatively protect unexpected plaintext beside any encrypted field."""
+    for field in fields:
+        if getattr(row, field + "_encrypted", None) is None:
+            continue
+        value = getattr(row, field)
+        if value is None:
+            continue
+        if (table, field) in {
+            ("documents", "content"),
+            ("document_format_versions", "content_html"),
+            ("legal_template_versions", "content_html"),
+            ("legal_template_versions", "original_content_html"),
+            ("legal_template_versions", "formatted_content_html"),
+        } and value == "":
+            continue
+        if (table, field) == ("document_format_versions", "content_json") and value == {}:
+            continue
+        return True
+    return False
