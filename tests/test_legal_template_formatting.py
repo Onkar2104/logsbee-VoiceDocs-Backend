@@ -88,10 +88,10 @@ def test_format_request_rejects_extra_fields():
         TemplateFormatRequest(original_content_html="<p>Name:</p>", activated=True)
 
 
-def test_format_route_denies_missing_consent(monkeypatch):
+def test_format_route_denies_explicit_opt_out(monkeypatch):
     monkeypatch.setattr(routes.Repository, "get_managed", Mock(return_value=SimpleNamespace(status="draft", account_id=uuid4())))
     db = Mock()
-    db.scalar.return_value = None
+    db.scalar.return_value = False
     formatter = Mock()
     monkeypatch.setattr(routes, "format_template_content", formatter)
     with pytest.raises(HTTPException) as exc:
