@@ -690,3 +690,66 @@ def test_export_grant_removed_when_share_is_revoked(pg):
         with pytest.raises(HTTPException) as exc:
             require_export(db, rid, viewer, "pdf")
         assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("during_readback", [False, True])
+def test_encrypted_cleanup_preserves_mixed_plaintext(pg, monkeypatch, encrypted_settings, during_readback):
+    from app.services.document_fallback_storage import write_document_payload, read_document_payload
+    rid, owner = seed(pg, backed=True)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        write_document_payload(encrypted_settings, row, content="original",
+                               template_values_snapshot=None)
+        envelope = row.content_encrypted
+        if not during_readback:
+            row.content = "conflict"
+        db.commit()
+    calls = []
+    def download(*args):
+        calls.append(True)
+        with Session(pg) as other:
+            other.get(Document, rid).content = "conflict"
+            other.commit()
+        return {"schema_version": 1, "content": "original", "template_values_snapshot": None}
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    monkeypatch.setattr(cleanup.DriveContentStorage, "download", download)
+    with Session(pg) as db:
+        assert not cleanup.clear_verified(db, Document, rid, owner, dry_run=False)
+    assert bool(calls) is during_readback
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.content == "conflict"
+        assert row.content_encrypted == envelope
+        assert row.fallback_created_at is not None
+        assert read_document_payload(encrypted_settings, row)["content"] == "original"
+
+
+def test_encrypted_legacy_snapshot_recovery(pg, monkeypatch, encrypted_settings):
+    from app.services import legacy_snapshot_recovery as recovery
+    from app.services.fallback_row_storage import write_payload
+    from app.services.document_fallback_storage import read_document_payload
+    rid, owner = seed(pg, backed=True)
+    snapshot = '{"client.name":"Example"}'
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        row.content = ""
+        row.fallback_created_at = None
+        write_payload(encrypted_settings, row, "documents", {"template_values_snapshot": snapshot})
+        db.commit()
+    payload = {"schema_version": 1, "content": "original", "template_values_snapshot": snapshot}
+    def download(db, owner_id, file_id, digest):
+        return {"schema_version": 1, "content": "original"} if file_id == "fake-file" else payload
+    def upload(db, owner_id, document_id, value):
+        assert value == payload
+        return {"file_id": "replacement", "sha256": "new-digest"}
+    monkeypatch.setattr(recovery.DriveContentStorage, "download", download)
+    monkeypatch.setattr(recovery.DriveContentStorage, "upload", upload)
+    with Session(pg) as db:
+        assert recovery.recover_legacy_snapshot(db, rid, owner)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.content == "" and row.template_values_snapshot is None
+        assert row.content_encrypted and row.template_values_snapshot_encrypted
+        assert read_document_payload(encrypted_settings, row) == payload
+        assert row.canonical_drive_file_id == "replacement"
+        assert row.fallback_created_at is not None
