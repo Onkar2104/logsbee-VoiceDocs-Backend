@@ -42,3 +42,20 @@ def matches_content(content: str, pattern: str) -> bool:
                 return False
             start = match.end()
     return True
+
+
+def search_pattern(term):
+    from fastapi import HTTPException
+    if len(term) > 256:
+        raise HTTPException(422, "Search must be at most 256 characters.")
+    return f"%{term}%"
+
+
+def bounded_candidates(candidates):
+    from fastapi import HTTPException
+    scanned_bytes = 0
+    for index, (row_id, envelope) in enumerate(candidates):
+        scanned_bytes += len(envelope)
+        if index >= 2000 or scanned_bytes > 32 * 1024 * 1024:
+            raise HTTPException(422, "Encrypted search is too broad. Narrow the case or document filters and try again.")
+        yield row_id, envelope
