@@ -16,7 +16,7 @@ cryptography==50.0.2
 ctranslate2==4.8.5
 dnspython==2.9.2
 email-validator==2.4.0
-fastapi==0.128.8
+fastapi==0.165.0
 faster-whisper==1.1.1
 filelock==4.2.7
 flatbuffers==25.12.19
@@ -65,7 +65,7 @@ requests==2.34.2
 safetensors==0.8.0
 setuptools==84.1.0
 SQLAlchemy==2.0.55
-starlette==0.52.1
+starlette==1.10.0
 sympy==1.14.0
 tokenizers==0.22.2
 torch==2.15.0+cpu
