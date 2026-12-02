@@ -60,3 +60,20 @@ def test_untrusted_metadata_is_not_logged(caplog):
     event = events(caplog)[0]
     assert all(event[k] is None for k in ("account_id", "actor_id", "model", "http_status", "duration_ms"))
     assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize("callback", [None, False, "not-a-callback"])
+def test_missing_authorization_blocks_provider(callback):
+    post = Mock()
+    with pytest.raises(HTTPException) as exc:
+        audited_post(post, callback, "gemini-3.8-flash", "https://example.invalid")
+    assert exc.value.status_code == 403
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["default_enabled", "admin_enabled"])
+def test_audit_distinguishes_default_and_admin_policy(caplog, source):
+    caplog.set_level(logging.INFO, logger="docsbee.security.ai")
+    consent = AuditedConsent(Mock(return_value=source), "document_format", uuid4(), uuid4())
+    consent()
+    assert events(caplog)[0]["policy_source"] == source
