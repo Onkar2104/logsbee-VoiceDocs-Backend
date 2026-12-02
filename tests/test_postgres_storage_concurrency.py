@@ -439,3 +439,86 @@ def test_audio_restore_reloads_stale_identity_map(pg, monkeypatch):
         assert exc.value.status_code == 404
         assert old.is_deleted is False
         stale.rollback()
+
+
+@pytest.fixture
+def encrypted_settings(monkeypatch):
+    import base64
+    import json
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "fallback_content_encryption_enabled", True)
+    monkeypatch.setattr(settings, "fallback_content_encryption_keys",
+                        json.dumps({"test": base64.b64encode(b"x" * 32).decode()}))
+    monkeypatch.setattr(settings, "fallback_content_encryption_active_key", "test")
+    return settings
+
+
+def test_encrypted_migration_roundtrip_and_retry(pg, encrypted_settings):
+    from app.services.fallback_encryption_migration import migrate
+    from app.services.document_fallback_storage import read_document_payload
+    rid, _ = seed(pg)
+    with Session(pg) as db:
+        preview = migrate(db, category="documents")
+        assert preview["categories"]["documents"] == {
+            "candidates": 1, "encrypted": 0, "failed": 0}
+        assert db.get(Document, rid).content == "original"
+        report = migrate(db, apply=True, category="documents")
+        assert report["categories"]["documents"] == {
+            "candidates": 1, "encrypted": 1, "failed": 0}
+        assert migrate(db, apply=True, category="documents")["categories"]["documents"]["candidates"] == 0
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.content == ""
+        assert row.content_encrypted.startswith("v1:test:")
+        assert read_document_payload(encrypted_settings, row)["content"] == "original"
+
+
+def test_encrypted_verified_cleanup(pg, monkeypatch, encrypted_settings):
+    from app.services.document_fallback_storage import write_document_payload
+    rid, owner = seed(pg, backed=True)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        write_document_payload(encrypted_settings, row, content="original",
+                               template_values_snapshot=None)
+        db.commit()
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    monkeypatch.setattr(cleanup.DriveContentStorage, "download",
+                        lambda *args: {"schema_version": 1, "content": "original",
+                                       "template_values_snapshot": None})
+    with Session(pg) as db:
+        assert cleanup.clear_verified(db, Document, rid, owner, dry_run=True)
+        assert db.get(Document, rid).content_encrypted
+        assert cleanup.clear_verified(db, Document, rid, owner, dry_run=False)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        assert row.content_encrypted is None
+        assert row.content == ""
+        assert row.fallback_created_at is None
+        assert row.canonical_drive_file_id == "fake-file"
+
+
+def test_encrypted_expiration_clears_audio_and_transcript(pg, monkeypatch, encrypted_settings):
+    from app.services.audio_fallback_storage import protect_audio
+    rid, owner = uuid4(), uuid4()
+    with Session(pg) as db:
+        row = AudioRecording(id=rid, user_id=owner, file_name="test.webm",
+            mime_type="audio/webm", file_size=4, file_data=b"test",
+            transcript="private", backup_status="not_backed_up",
+            fallback_created_at=NOW-timedelta(days=15),
+            transcript_fallback_created_at=NOW-timedelta(days=15))
+        protect_audio(row)
+        db.add(row)
+        db.commit()
+    monkeypatch.setattr(retention.settings, "content_retention_days", 15)
+    for flag in ("cron_enabled", "cron_content_expiration_enabled", "content_expiration_apply_enabled"):
+        monkeypatch.setattr(retention.settings, flag, True)
+    with Session(pg) as db:
+        preview = retention.expire_unbacked_content(db, now=NOW)
+        assert preview["candidates"]["audio"] == preview["candidates"]["transcripts"] == 1
+        result = retention.expire_unbacked_content(db, now=NOW, dry_run=False)
+        assert result["expired"]["audio"] == result["expired"]["transcripts"] == 1
+    with Session(pg) as db:
+        row = db.get(AudioRecording, rid)
+        assert row.file_data is None and row.file_data_encrypted is None
+        assert row.transcript is None and row.transcript_encrypted is None
+        assert row.content_expired_at == row.transcript_expired_at == NOW
