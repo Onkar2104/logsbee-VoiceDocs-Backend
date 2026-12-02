@@ -278,7 +278,7 @@ class GoogleDriveService:
         remote = response.json()
         import hashlib
         if (not remote.get("id") or str(remote.get("size")) != str(len(audio))
-                or remote.get("md5Checksum") != hashlib.md5(audio).hexdigest()):
+                or remote.get("md5Checksum") != hashlib.md5(audio, usedforsecurity=False).hexdigest()):
             raise HTTPException(status_code=502, detail="Google Drive audio upload could not be verified.")
         if preserve_fallback:
             readback = GoogleDriveService._drive_request(
