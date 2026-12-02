@@ -31,7 +31,7 @@ def state(template, version):
             version.activated_at, version.published_at, version.analysis_status,
             version.active_content_variant, version.analysis_content_hash,
             version.review_status, version.content_expired_at,
-            {field: getattr(version, field) for field in FIELDS})
+            TemplateContentStorage.local_payload(version))
 
 
 def clear_verified_template(db, version_id, *, dry_run=True):
@@ -74,6 +74,8 @@ def clear_verified_template(db, version_id, *, dry_run=True):
         current.original_content_html = ""
     if current.formatted_content_html is not None:
         current.formatted_content_html = ""
+    for field in FIELDS:
+        setattr(current, field + "_encrypted", None)
     current.fallback_created_at = None
     db.commit()
     return True
