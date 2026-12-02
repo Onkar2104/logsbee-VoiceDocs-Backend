@@ -135,12 +135,22 @@ class TemplateContentStorage:
 
         payload = cls.resolve(db, template, version)
         was_external = version.fallback_created_at is None
-        for field, value in payload.items():
-            setattr(version, field, value)
-            if was_external:
-                # Read hydration may already have assigned the same value to the
-                # ORM committed state. Force the full payload into the UPDATE.
-                flag_modified(version, field)
+        from app.core.config import settings
+
+        if template.template_scope == "custom" and (
+            settings.fallback_content_encryption_enabled or any(
+                getattr(version, field + "_encrypted", None) is not None
+                for field in cls.FIELDS
+            )
+        ):
+            # Protect the entire payload, including unchanged source fields.
+            cls.protect_write(template, version, payload)
+        else:
+            for field, value in payload.items():
+                setattr(version, field, value)
+                if was_external:
+                    # Hydrated values may already be in ORM committed state.
+                    flag_modified(version, field)
         if was_external:
             version.fallback_created_at = utc_now()
         version.canonical_content_sha256 = None
