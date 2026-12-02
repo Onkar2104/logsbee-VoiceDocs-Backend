@@ -1,3 +1,4 @@
+from functools import partial
 """Regression coverage for every selectable Indian legal document format.
 
 These tests mock Gemini deliberately: they validate catalogue-to-prompt integration,
@@ -109,7 +110,7 @@ def test_every_legal_document_type_passes_selected_outline_and_preserves_source(
     monkeypatch.setattr(httpx, "post", fake_post)
 
     context = get_legal_context("IN", category_id, document_type_id)
-    structured, formatted_html = DocumentFormattingService.format_transcript(
+    structured, formatted_html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         source, legal_context=context
     )
 
