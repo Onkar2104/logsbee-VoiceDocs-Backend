@@ -14,12 +14,16 @@ on:
           - retention-notifications
           - trash-cleanup
           - payment-reminders
+          - security-alerts
+          - security-cleanup
   schedule:
     - cron: '7 */6 * * *'
     - cron: '12 20 * * *'
     - cron: '42 */6 * * *'
     - cron: '30 3 * * *'
     - cron: '30 20 * * *'
+    - cron: '17 * * * *'
+    - cron: '45 20 * * *'
 
 permissions: {}
 
@@ -30,11 +34,11 @@ jobs:
       github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_dispatch' && vars.VOICEDOCS_CRON_MANUAL_ENABLED == 'true') ||
        (github.event_name == 'schedule' && vars.VOICEDOCS_CRON_ACTIVE == 'true')) &&
-      contains(fromJSON(vars.VOICEDOCS_CRON_ENABLED_JOBS || '[]'), inputs.job || (github.event.schedule == '7 */6 * * *' && 'backup' || github.event.schedule == '12 20 * * *' && 'expire-content' || github.event.schedule == '42 */6 * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || 'unknown'))
+      contains(fromJSON(vars.VOICEDOCS_CRON_ENABLED_JOBS || '[]'), inputs.job || (github.event.schedule == '7 */6 * * *' && 'backup' || github.event.schedule == '12 20 * * *' && 'expire-content' || github.event.schedule == '42 */6 * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || github.event.schedule == '17 * * * *' && 'security-alerts' || github.event.schedule == '45 20 * * *' && 'security-cleanup' || 'unknown'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
-      group: voicedocs-${{ inputs.job || (github.event.schedule == '7 */6 * * *' && 'backup' || github.event.schedule == '12 20 * * *' && 'expire-content' || github.event.schedule == '42 */6 * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || 'unknown') }}
+      group: voicedocs-${{ inputs.job || (github.event.schedule == '7 */6 * * *' && 'backup' || github.event.schedule == '12 20 * * *' && 'expire-content' || github.event.schedule == '42 */6 * * *' && 'payment-reminders' || github.event.schedule == '30 3 * * *' && 'retention-notifications' || github.event.schedule == '30 20 * * *' && 'trash-cleanup' || github.event.schedule == '17 * * * *' && 'security-alerts' || github.event.schedule == '45 20 * * *' && 'security-cleanup' || 'unknown') }}
       cancel-in-progress: false
     steps:
       - name: Invoke authenticated job
@@ -54,11 +58,13 @@ jobs:
               '42 */6 * * *') job=payment-reminders ;;
               '30 3 * * *') job=retention-notifications ;;
               '30 20 * * *') job=trash-cleanup ;;
+              '17 * * * *') job=security-alerts ;;
+              '45 20 * * *') job=security-cleanup ;;
               *) echo "Unknown schedule"; exit 1 ;;
             esac
           fi
           case "$job" in
-            backup|expire-content|payment-reminders|retention-notifications|trash-cleanup) ;;
+            backup|expire-content|payment-reminders|retention-notifications|trash-cleanup|security-alerts|security-cleanup) ;;
             *) echo "Invalid job"; exit 1 ;;
           esac
           if [[ "$BACKEND_URL" != https://* || ${#CRON_SECRET} -lt 32 ]]; then
