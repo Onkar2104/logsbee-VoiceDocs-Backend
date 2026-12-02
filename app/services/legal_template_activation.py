@@ -48,7 +48,7 @@ class LegalTemplateActivation:
             else:
                 if version.content_html != source:
                     TemplateContentStorage.reopen_for_write(db, template, version)
-                    version.content_html = source
+                    TemplateContentStorage.protect_write(template, version, {"content_html": source})
                 version.field_schema = {"schema_version": 1, "fields": []}
                 version.analysis_status = "pending"
                 version.analysis_content_hash = None
