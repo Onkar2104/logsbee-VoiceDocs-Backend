@@ -19,7 +19,7 @@ def source_text(html: str) -> str:
     return "".join(parts).strip()
 
 
-def format_template_content(html: str) -> str:
+def format_template_content(html: str, *, consent_check=None) -> str:
     try:
         source = source_text(html)
     except ValueError as exc:
@@ -28,6 +28,7 @@ def format_template_content(html: str) -> str:
         raise HTTPException(422, "Enter template content before formatting.")
     _, formatted = DocumentFormattingService.format_transcript(
         source, document_mode="format", template_improvement=True,
+        consent_check=consent_check,
     )
     try:
         if len(formatted) > 200000 or " ".join(source_text(formatted).split()) != " ".join(source.split()):
