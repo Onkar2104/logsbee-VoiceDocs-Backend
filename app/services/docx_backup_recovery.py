@@ -26,7 +26,8 @@ def retry_docx(db, model, row_id, owner_id):
     if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
         return False
     fields = ("content", "template_values_snapshot") if model is Document else ("content_json", "content_html")
-    payload = {"schema_version": 1, **{field: getattr(row, field) for field in fields}}
+    from app.services.content_backup_worker import _backup_payload
+    payload = {"schema_version": 1, **_backup_payload(model, row, fields)}
     snapshot = (row.fallback_created_at, row.canonical_drive_file_id,
                 row.canonical_content_sha256, row.drive_file_id, parent.title,
                 None if model is Document else row.version_number)
@@ -53,7 +54,7 @@ def retry_docx(db, model, row_id, owner_id):
             or (current.fallback_created_at, current.canonical_drive_file_id,
                 current.canonical_content_sha256, current.drive_file_id, parent.title,
                 None if model is Document else current.version_number) != snapshot
-            or any(getattr(current, field) != payload[field] for field in fields)):
+            or _backup_payload(model, current, fields) != {field: payload[field] for field in fields}):
         db.rollback()
         return False
     html = payload["content"] if model is Document else payload["content_html"]
