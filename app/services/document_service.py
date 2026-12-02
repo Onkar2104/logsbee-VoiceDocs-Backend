@@ -106,6 +106,10 @@ class DocumentService:
             last_backup_at=datetime.now(timezone.utc) if remote else None,
         )
         try:
+            from app.core.config import settings
+            from app.services.document_fallback_storage import write_document_payload
+            if settings.fallback_content_encryption_enabled:
+                write_document_payload(settings, document, content=data.content, template_values_snapshot=None)
             db.add(document)
             db.commit()
             db.refresh(document)
@@ -349,7 +353,9 @@ class DocumentService:
             raise HTTPException(410, "Document content has expired.")
         if document.backup_status != "backed_up":
             # Hydrate legacy Drive-only records before attempting an update.
-            original_content = cls._with_content(db, document).content
+            from app.core.config import settings
+            from app.services.document_fallback_storage import read_document_payload
+            original_content = read_document_payload(settings, cls._with_content(db, document))["content"]
             try:
                 if document.drive_file_id:
                     remote = GoogleDriveService.update_drive_document(
@@ -371,7 +377,8 @@ class DocumentService:
                 raise HTTPException(status_code=409, detail="Connect Google Drive to back up this document.")
             document.drive_file_id = remote["id"]
             document.drive_web_view_link = remote.get("webViewLink") or document.drive_web_view_link
-            document.content = original_content
+            if getattr(document, "content_encrypted", None) is None:
+                document.content = original_content
             document.backup_status = "backed_up"
             document.last_backup_at = datetime.now(timezone.utc)
             db.commit()
@@ -443,20 +450,27 @@ class DocumentService:
         was_external = document.fallback_created_at is None
         if was_external or content is None:
             cls._with_content(db, document)
+        from app.core.config import settings
+        from app.services.document_fallback_storage import read_document_payload, write_document_payload
+        previous = read_document_payload(settings, document)
         if content is None:
-            content = document.content
+            content = previous["content"]
         for key in metadata_fields.intersection(changes):
             setattr(document, key, changes[key])
         document.title = title
-        if document.content != content or document.fallback_created_at is None:
+        if previous["content"] != content or document.fallback_created_at is None:
             document.canonical_content_sha256 = None
             if document.fallback_created_at is None:
                 document.fallback_created_at = datetime.now(timezone.utc)
-        document.content = content
-        if was_external:
-            from sqlalchemy.orm.attributes import flag_modified
-            flag_modified(document, "content")
-            flag_modified(document, "template_values_snapshot")
+        if settings.fallback_content_encryption_enabled or getattr(document, "content_encrypted", None) is not None or getattr(document, "template_values_snapshot_encrypted", None) is not None:
+            write_document_payload(settings, document, content=content,
+                                   template_values_snapshot=previous["template_values_snapshot"])
+        else:
+            document.content = content
+            if was_external:
+                from sqlalchemy.orm.attributes import flag_modified
+                flag_modified(document, "content")
+                flag_modified(document, "template_values_snapshot")
         document.backup_status = "not_backed_up"
         document.updated_by = uuid.UUID(user.id)
         document.updated_at = datetime.now(timezone.utc)
