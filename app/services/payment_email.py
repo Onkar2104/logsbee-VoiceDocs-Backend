@@ -9,6 +9,7 @@ from email.message import EmailMessage
 import httpx
 from app.core.config import settings
 from app.services.payment_reminder_template import build_payment_reminder
+from app.services.email_branding import delivery_html, LOGO_BASE64, LOGO_BYTES, LOGO_CID
 
 log = logging.getLogger(__name__)
 
@@ -49,8 +50,9 @@ def _send_mailjet(recipient, sender_name, subject, text, html=None, attachment=N
         "From": {"Email": settings.mailjet_sender_email.strip(), "Name": sender_name},
         "To": [{"Email": recipient}], "Subject": subject, "TextPart": text,
     }
-    if html is not None:
-        message["HTMLPart"] = html
+    message["HTMLPart"] = delivery_html(text, html)
+    if "cid:" + LOGO_CID in message["HTMLPart"]:
+        message["InlinedAttachments"] = [{"ContentType": "image/png", "Filename": "docsbee-logo.png", "ContentID": LOGO_CID, "Base64Content": LOGO_BASE64}]
     if attachment is not None:
         filename, content = attachment
         message["Attachments"] = [{"ContentType": "application/pdf", "Filename": filename, "Base64Content": base64.b64encode(content).decode("ascii")}]
@@ -76,8 +78,10 @@ def _send_smtp(recipient, sender_name, subject, text, html=None, attachment=None
     message["To"] = recipient
     message["Subject"] = subject
     message.set_content(text)
-    if html is not None:
-        message.add_alternative(html, subtype="html")
+    branded_html = delivery_html(text, html)
+    message.add_alternative(branded_html, subtype="html")
+    if "cid:" + LOGO_CID in branded_html:
+        message.get_payload()[-1].add_related(LOGO_BYTES, maintype="image", subtype="png", cid=f"<{LOGO_CID}>", disposition="inline", filename="docsbee-logo.png")
     if attachment is not None:
         filename, content = attachment
         message.add_attachment(content, maintype="application", subtype="pdf", filename=filename)
