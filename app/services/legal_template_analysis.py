@@ -103,7 +103,7 @@ RESPONSE_SCHEMA = {
 }
 
 
-def analyze_template(html: str, language: str):
+def analyze_template(html: str, language: str, *, consent_check=None):
     try:
         source = parse_source(html)
         language = normalize_language(language)
@@ -159,6 +159,8 @@ def analyze_template(html: str, language: str):
     last_status = 502
     for index, (model, request_timeout) in enumerate(attempts):
         started_at = time.monotonic()
+        if consent_check is not None:
+            consent_check()
         try:
             response = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
