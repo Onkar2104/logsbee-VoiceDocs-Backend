@@ -16,6 +16,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.core.config import settings
+from app.services.ai_security_audit import audited_post
 from app.services.legal_formatting_guidance import (
     get_document_type_guidance,
     get_fallback_section_heading,
@@ -818,9 +819,7 @@ class DocumentFormattingService:
                 for attempt in range(max_attempts):
                     started_at = time.monotonic()
                     try:
-                        if consent_check is not None:
-                            consent_check()
-                        candidate_response = httpx.post(
+                        candidate_response = audited_post(httpx.post, consent_check, model,
                             model_url,
                             headers=headers,
                             json=payload,
@@ -961,9 +960,7 @@ class DocumentFormattingService:
                         "\n\nCorrect the structure while preserving the original source exactly."
                     )
                 )
-                if consent_check is not None:
-                    consent_check()
-                retry_response = httpx.post(
+                retry_response = audited_post(httpx.post, consent_check, response_model,
                     f"https://generativelanguage.googleapis.com/v1beta/models/{response_model}:generateContent",
                     headers=headers,
                     json=retry_payload,
