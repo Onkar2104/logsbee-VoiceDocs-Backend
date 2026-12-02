@@ -5,7 +5,7 @@ All Drive operations are replaced with deterministic fake responses.
 """
 import os
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine, select, text
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 import app.models
 from app.db.base import Base
 from app.models.document import Document, DocumentShare
+from app.models.organization_ai_policy import OrganizationAIPolicy
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import AudioRecording, ContentRetentionNotice
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
@@ -60,7 +61,7 @@ def pg():
                     "CAST(:schema AS text), CAST(:extension_schema AS text)), true)"
                 ), {"schema": schema, "extension_schema": extension_schema})
             tables = {m.__table__ for m in (Document, DocumentShare, DocumentFormatVersion, AudioRecording,
-                      ContentRetentionNotice, LegalTemplate, LegalTemplateVersion)}
+                      ContentRetentionNotice, LegalTemplate, LegalTemplateVersion, OrganizationAIPolicy)}
             pending = list(tables)
             while pending:
                 for fk in pending.pop().foreign_keys:
@@ -522,3 +523,74 @@ def test_encrypted_expiration_clears_audio_and_transcript(pg, monkeypatch, encry
         assert row.file_data is None and row.file_data_encrypted is None
         assert row.transcript is None and row.transcript_encrypted is None
         assert row.content_expired_at == row.transcript_expired_at == NOW
+
+
+def _ai_member(account_id, *, admin=True):
+    from types import SimpleNamespace
+    account = str(account_id)
+    return SimpleNamespace(id=str(uuid4()), account_id=account, is_email_verified=True,
+        account=SimpleNamespace(id=account, is_active=True, is_deleted=False),
+        role=SimpleNamespace(name="admin" if admin else "user", is_system_role=True))
+
+
+def test_ai_policy_isolation_and_persistence(pg):
+    from app.api.routes.organization_ai_policy import AIPolicyUpdate, get_policy, update_policy
+    from app.services.organization_ai_policy import require_external_ai_consent
+    from fastapi import HTTPException
+    a, b = uuid4(), uuid4()
+    admin_a, admin_b = _ai_member(a), _ai_member(b)
+    with Session(pg) as db:
+        assert get_policy(db, admin_a)["policy_source"] == "default_enabled"
+        assert get_policy(db, admin_b)["policy_source"] == "default_enabled"
+        update_policy(AIPolicyUpdate(external_ai_enabled=False), db, admin_a)
+    with Session(pg) as db:
+        assert get_policy(db, admin_a)["policy_source"] == "admin_disabled"
+        assert get_policy(db, admin_b)["policy_source"] == "default_enabled"
+        with pytest.raises(HTTPException) as exc:
+            require_external_ai_consent(db, a)
+        assert exc.value.status_code == 403
+        assert require_external_ai_consent(db, b) == "default_enabled"
+        update_policy(AIPolicyUpdate(external_ai_enabled=True), db, admin_a)
+    with Session(pg) as db:
+        assert require_external_ai_consent(db, a) == "admin_enabled"
+        assert require_external_ai_consent(db, b) == "default_enabled"
+        assert db.get(OrganizationAIPolicy, a).updated_by == UUID(admin_a.id)
+        assert db.get(OrganizationAIPolicy, b) is None
+
+
+def test_ai_policy_regular_member_cannot_change_saved_opt_out(pg):
+    from app.api.routes.organization_ai_policy import AIPolicyUpdate, get_policy, update_policy
+    from fastapi import HTTPException
+    account = uuid4()
+    admin, member = _ai_member(account), _ai_member(account, admin=False)
+    with Session(pg) as db:
+        update_policy(AIPolicyUpdate(external_ai_enabled=False), db, admin)
+    with Session(pg) as db:
+        assert get_policy(db, member)["can_manage"] is False
+        with pytest.raises(HTTPException) as exc:
+            update_policy(AIPolicyUpdate(external_ai_enabled=True), db, member)
+        assert exc.value.status_code == 403
+    with Session(pg) as db:
+        assert get_policy(db, admin)["external_ai_enabled"] is False
+
+
+def test_ai_provider_retry_rechecks_committed_policy(pg):
+    from unittest.mock import Mock
+    from fastapi import HTTPException
+    import httpx
+    from app.api.routes.organization_ai_policy import AIPolicyUpdate, update_policy
+    from app.services.organization_ai_policy import require_external_ai_consent
+    from app.services.ai_security_audit import AuditedConsent, audited_post
+    account = uuid4()
+    admin = _ai_member(account)
+    post = Mock(return_value=httpx.Response(503))
+    with Session(pg) as reader:
+        consent = AuditedConsent(lambda: require_external_ai_consent(reader, account),
+                                 "document_format", account, admin.id)
+        assert audited_post(post, consent, "gemini-3.8-flash", "https://example.invalid").status_code == 503
+        with Session(pg) as writer:
+            update_policy(AIPolicyUpdate(external_ai_enabled=False), writer, admin)
+        with pytest.raises(HTTPException) as exc:
+            audited_post(post, consent, "gemini-3.8-flash", "https://example.invalid")
+        assert exc.value.status_code == 403
+        assert post.call_count == 1
