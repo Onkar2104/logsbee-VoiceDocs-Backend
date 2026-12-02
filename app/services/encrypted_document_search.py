@@ -1,23 +1,44 @@
-"""Match decrypted content without storing a searchable plaintext index."""
+"""Match decrypted content without a searchable plaintext index or regex backtracking."""
+
 import re
 
 
 def matches_content(content: str, pattern: str) -> bool:
-    # Match SQL LIKE wildcard behavior, including escaped wildcard characters.
-    parts = []
+    # Split LIKE into fixed-width chunks separated by unescaped percent signs.
+    # Each chunk uses only literals and single-character wildcards.
+    chunks = [""]
     escaped = False
     for char in pattern:
         if escaped:
-            parts.append(re.escape(char))
+            chunks[-1] += re.escape(char)
             escaped = False
         elif char == "\\":
             escaped = True
         elif char == "%":
-            parts.append(".*")
+            chunks.append("")
         elif char == "_":
-            parts.append(".")
+            chunks[-1] += "."
         else:
-            parts.append(re.escape(char))
+            chunks[-1] += re.escape(char)
     if escaped:
-        parts.append(re.escape("\\"))
-    return re.fullmatch("".join(parts), content, re.IGNORECASE | re.DOTALL) is not None
+        chunks[-1] += re.escape("\\")
+    flags = re.IGNORECASE | re.DOTALL
+    if len(chunks) == 1:
+        return re.fullmatch(chunks[0], content, flags) is not None
+    prefix = re.match(chunks[0], content, flags)
+    if prefix is None:
+        return False
+    start = prefix.end()
+    # Fixed-width suffix: match only at the final possible position.
+    suffix = chunks[-1]
+    width = len(re.sub(r"\\.", "x", suffix))
+    end = len(content) - width
+    if end < start or re.fullmatch(suffix, content[end:], flags) is None:
+        return False
+    for chunk in chunks[1:-1]:
+        if chunk:
+            match = re.compile(chunk, flags).search(content, start, end)
+            if match is None:
+                return False
+            start = match.end()
+    return True
