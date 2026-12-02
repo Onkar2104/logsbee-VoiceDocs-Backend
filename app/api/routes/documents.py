@@ -132,7 +132,11 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     document = DocumentService._get_visible_document(db, document_id, user)
     _require_format_edit_access(db, document, user)
     from app.services.organization_ai_policy import require_external_ai_consent
-    require_external_ai_consent(db, document.account_id)
+    from app.services.ai_security_audit import AuditedConsent
+    account_id = document.account_id
+    consent = AuditedConsent(lambda: require_external_ai_consent(db, account_id),
+                             "document_format", account_id, user.id)
+    consent()
     payload = payload if isinstance(payload, dict) else {}
     drafting_mode_value = payload.get("drafting_mode", False)
     if not isinstance(drafting_mode_value, bool):
@@ -208,7 +212,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_title=document.title,
         additional_legal_details=clean_legal_draft_details,
         template_improvement=template_improvement,
-        consent_check=lambda: require_external_ai_consent(db, document.account_id),
+        consent_check=consent,
     )
     formatting_fallback = False
     if template_improvement:
