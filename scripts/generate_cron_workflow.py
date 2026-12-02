@@ -30,7 +30,9 @@ JOBS = [
     [
         "trash-cleanup",
         "CRON_TRASH_CLEANUP_SCHEDULE"
-    ]
+    ],
+    ["security-alerts", "CRON_SECURITY_ALERTS_SCHEDULE"],
+    ["security-cleanup", "CRON_SECURITY_CLEANUP_SCHEDULE"]
 ]
 TEMPLATE = ROOT / "scripts" / "voicedocs-cron.yml.in"
 OUTPUT = ROOT / ".github" / "workflows" / "voicedocs-cron.yml"
@@ -60,7 +62,7 @@ def validate_schedule(value):
 
 
 def render(values, template):
-    schedules = [(job, validate_schedule(values.get(key))) for job, key in JOBS]
+    schedules = [(job, validate_schedule(values.get(key, {"CRON_SECURITY_ALERTS_SCHEDULE": "17 * * * *", "CRON_SECURITY_CLEANUP_SCHEDULE": "45 20 * * *"}.get(key)))) for job, key in JOBS]
     if len({schedule for _, schedule in schedules}) != len(schedules):
         raise ValueError("Each job needs a distinct cron expression")
     expression = "inputs.job || (" + " || ".join(
