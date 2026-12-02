@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.services.content_storage_migration import candidates, migrate
 
-TARGET_REVISION = "0040_organization_ai_policy"
+TARGET_REVISION = "0041_document_share_export"
 
 
 def verify_target(db, *, host, database, apply=False,
