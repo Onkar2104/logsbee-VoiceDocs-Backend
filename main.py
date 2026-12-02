@@ -18,6 +18,7 @@ from app.api.routes.transcriptions import router as transcriptions_router
 from app.api.routes.google_drive import router as google_drive_router
 from app.api.routes.preferences import router as preferences_router
 from app.api.routes.organization_ai_policy import router as organization_ai_policy_router
+from app.api.routes.workspace_security import router as workspace_security_router
 from app.models.document import Document, DocumentShare
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import AudioRecording, GoogleDriveConnection, GoogleOAuthState
@@ -92,6 +93,7 @@ app.include_router(transcriptions_router, prefix=settings.api_v1_prefix)
 app.include_router(google_drive_router, prefix=settings.api_v1_prefix)
 app.include_router(preferences_router, prefix=settings.api_v1_prefix)
 app.include_router(organization_ai_policy_router, prefix=settings.api_v1_prefix)
+app.include_router(workspace_security_router, prefix=settings.api_v1_prefix)
 
 
 @app.get("/", tags=["Root"])
