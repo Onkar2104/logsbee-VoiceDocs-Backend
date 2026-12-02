@@ -121,8 +121,8 @@ def reminder_email_ready():
 def send_receipt_email(recipient, receipt_number, pdf):
     if not receipt_email_ready():
         raise RuntimeError("Payment email is not configured.")
-    _send_email(recipient, "VoiceDocs", "Payment receipt " + receipt_number,
-        "Please find your payment receipt attached. This is a payment acknowledgement, not a tax invoice.",
+    _send_email(recipient, "DocsBee", "Payment receipt " + receipt_number,
+        "Please find your payment receipt attached. This is a payment acknowledgement, not a tax invoice.\n\nSent via DocsBee.",
         attachment=(receipt_number + ".pdf", pdf))
 
 
