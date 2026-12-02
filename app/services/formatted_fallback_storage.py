@@ -8,11 +8,16 @@ FIELDS = ("content_json", "content_html", "legal_metadata")
 
 
 def read_version(version):
-    return {field: read_field(
-        settings, TABLE, version.id, field,
-        plaintext=getattr(version, field),
-        envelope=getattr(version, field + "_encrypted", None),
-    ) for field in FIELDS}
+    result = {}
+    for field in FIELDS:
+        envelope = getattr(version, field + "_encrypted", None)
+        if envelope is None:
+            result[field] = (getattr(version, field, None)
+                             if field == "legal_metadata" else getattr(version, field))
+        else:
+            result[field] = read_field(settings, TABLE, version.id, field,
+                                       plaintext=None, envelope=envelope)
+    return result
 
 
 def protect_version(version):
