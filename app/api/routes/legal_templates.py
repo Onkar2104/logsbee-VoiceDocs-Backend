@@ -190,9 +190,14 @@ def format_template(template_id: UUID, data: TemplateFormatRequest,
     template = Repository.get_managed(db, user, template_id)
     if template.status == "archived":
         raise HTTPException(409, "Archived templates cannot be formatted.")
+    from app.services.organization_ai_policy import require_external_ai_consent
+    account_id = template.account_id
+    require_external_ai_consent(db, account_id)
     # Release the read transaction before the external formatting request.
     db.rollback()
-    return {"formatted_content_html": format_template_content(data.original_content_html)}
+    return {"formatted_content_html": format_template_content(
+        data.original_content_html,
+        consent_check=lambda: require_external_ai_consent(db, account_id))}
 
 
 @router.post("/{template_id}/versions/{version_id}/revision", response_model=TemplateVersionResponse, status_code=201)
