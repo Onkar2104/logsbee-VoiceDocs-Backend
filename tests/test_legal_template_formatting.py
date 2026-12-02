@@ -15,8 +15,9 @@ def test_format_preserves_multilingual_wording(monkeypatch, label):
     formatted = f"<p><strong>{label}</strong></p>"
     provider = Mock(return_value=({}, formatted))
     monkeypatch.setattr(DocumentFormattingService, "format_transcript", provider)
-    assert format_template_content(f"<p>{label}</p>") == formatted
-    provider.assert_called_once_with(label, document_mode="format", template_improvement=True)
+    consent = Mock()
+    assert format_template_content(f"<p>{label}</p>", consent_check=consent) == formatted
+    provider.assert_called_once_with(label, document_mode="format", template_improvement=True, consent_check=consent)
 
 
 @pytest.mark.parametrize("html", ["<p></p>", "<script>bad</script>", "<p>{{client.full_name}}</p>"])
@@ -66,10 +67,14 @@ def test_archived_template(monkeypatch):
 
 
 def test_format_route_does_not_persist(monkeypatch):
-    monkeypatch.setattr(routes.Repository, "get_managed", Mock(return_value=SimpleNamespace(status="draft")))
+    account = uuid4()
+    monkeypatch.setattr(routes.Repository, "get_managed", Mock(return_value=SimpleNamespace(status="draft", account_id=account)))
     db = Mock()
-    def format_content(html):
+    db.scalar.return_value = True
+    def format_content(html, *, consent_check):
         db.rollback.assert_called_once()
+        consent_check()
+        assert db.scalar.call_count == 2
         return html
     monkeypatch.setattr(routes, "format_template_content", format_content)
     html = "<p>Name:</p>"
@@ -81,3 +86,16 @@ def test_format_route_does_not_persist(monkeypatch):
 def test_format_request_rejects_extra_fields():
     with pytest.raises(ValueError):
         TemplateFormatRequest(original_content_html="<p>Name:</p>", activated=True)
+
+
+def test_format_route_denies_missing_consent(monkeypatch):
+    monkeypatch.setattr(routes.Repository, "get_managed", Mock(return_value=SimpleNamespace(status="draft", account_id=uuid4())))
+    db = Mock()
+    db.scalar.return_value = None
+    formatter = Mock()
+    monkeypatch.setattr(routes, "format_template_content", formatter)
+    with pytest.raises(HTTPException) as exc:
+        routes.format_template(uuid4(), TemplateFormatRequest(original_content_html="<p>Name:</p>"), db=db, user=Mock())
+    assert exc.value.status_code == 403
+    formatter.assert_not_called()
+    db.commit.assert_not_called()
