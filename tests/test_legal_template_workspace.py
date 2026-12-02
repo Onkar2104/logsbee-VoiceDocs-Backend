@@ -229,6 +229,10 @@ def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, var
     template = SimpleNamespace(id=uuid4(), status="draft", template_scope="custom", created_by=uuid4())
     monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
     db = Mock()
+    user = SimpleNamespace(account_id=str(uuid4()))
+    from app.services import organization_ai_policy
+    consent = Mock()
+    monkeypatch.setattr(organization_ai_policy, "require_external_ai_consent", consent)
     formatted = "<h1>Name:</h1>"
     selected = formatted if variant == "formatted" else SOURCE
     monkeypatch.setattr(analysis, "analyze_template", Mock(return_value={
@@ -243,7 +247,7 @@ def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, var
         return db.add.call_args.args[0]
     db.scalar.side_effect = scalar
     result = WorkspaceAnalysis.save_and_analyze(
-        db, None, template.id, language_code="en",
+        db, user, template.id, language_code="en",
         original_content_html=SOURCE, formatted_content_html=formatted,
         active_content_variant=variant,
     )
@@ -255,7 +259,10 @@ def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, var
     assert version.formatted_content_html == formatted
     assert version.content_html == selected
     assert template.status == "published"
-    analysis.analyze_template.assert_called_once_with(selected, "en")
+    analysis.analyze_template.assert_called_once()
+    assert analysis.analyze_template.call_args.args == (selected, "en")
+    analysis.analyze_template.call_args.kwargs["consent_check"]()
+    consent.assert_called_once_with(db, user.account_id)
 
 
 @pytest.mark.parametrize("variant", ["original", "formatted"])
