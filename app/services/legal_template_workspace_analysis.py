@@ -87,11 +87,18 @@ class WorkspaceAnalysis:
 
         result = None
         try:
-            result = analyze_template(source, language)
+            from app.services.organization_ai_policy import require_external_ai_consent
+            result = analyze_template(source, language, consent_check=lambda:
+                require_external_ai_consent(db, user.account_id))
             if result["analysis_content_hash"] != digest:
                 raise ValueError("Analysis hash mismatch.")
             validate_placeholders(result["content_html"], result["field_schema"])
-        except (HTTPException, ValueError, KeyError, TypeError):
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                db.rollback()
+                raise
+            result = None
+        except (ValueError, KeyError, TypeError):
             result = None
 
         try:
