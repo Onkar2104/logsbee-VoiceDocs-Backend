@@ -193,12 +193,14 @@ class DocumentService:
         results = []
         member_cache = {}
         from app.services.content_storage_status import storage_fields
+        from app.core.config import settings
+        from app.services.document_fallback_storage import read_document_payload
         for document in documents:
             item = {
                 **storage_fields(document),
                 "id": document.id,
                 "title": document.title,
-                "content": document.content,
+                "content": read_document_payload(settings, document)["content"],
                 "formatting_mode": document.formatting_mode,
                 "jurisdiction": document.jurisdiction,
                 "legal_category": document.legal_category,
