@@ -175,16 +175,33 @@ class DocumentService:
             "document_types": sorted({row[1] for row in filter_rows if row[1]}),
         }
 
-        if search and search.strip():
-            term = search.strip()
-            query = query.filter(
-                Document.title.ilike(f"%{term}%")
-                | Document.content.ilike(f"%{term}%")
-            )
         if legal_category:
             query = query.filter(Document.legal_category == legal_category)
         if document_type:
             query = query.filter(Document.document_type == document_type)
+        if search and search.strip():
+            from app.core.config import settings
+            from app.services.fallback_payload_codec import read_field
+            from app.services.encrypted_document_search import matches_content
+            term = search.strip()
+            pattern = f"%{term}%"
+            matches = []
+            # Only decrypt candidates already scoped to the requesting account,
+            # sharing permissions, case and active category filters.
+            candidates = query.filter(
+                Document.content_encrypted.is_not(None),
+                Document.content_expired_at.is_(None),
+            ).with_entities(Document.id, Document.content_encrypted).yield_per(100)
+            for row_id, envelope in candidates:
+                content = read_field(settings, "documents", row_id, "content",
+                                     plaintext=None, envelope=envelope)
+                if matches_content(content, pattern):
+                    matches.append(row_id)
+            query = query.filter(or_(
+                Document.title.ilike(pattern),
+                Document.content_encrypted.is_(None) & Document.content.ilike(pattern),
+                Document.id.in_(matches),
+            ))
 
         total_records = query.order_by(None).count()
         documents = (
