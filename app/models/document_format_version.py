@@ -28,8 +28,11 @@ class DocumentFormatVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     # Structured JSON is canonical; sanitized HTML is the editor-friendly representation.
     content_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    content_json_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_html: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_html_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     legal_metadata: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    legal_metadata_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     fallback_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=utc_now)
