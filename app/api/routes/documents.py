@@ -87,14 +87,14 @@ def export_document_docx(
         logger.exception("DOCX export failed (exception_type=%s)", type(exc).__name__)
         raise HTTPException(status_code=500, detail="The Word document could not be generated. Please try again.") from exc
 
-    safe_name = re.sub(r'[<>:"/\\\\|?*]+', "-", document.title).strip(" .") or "VoiceDocs document"
+    safe_name = re.sub(r'[<>:"/\\\\|?*]+', "-", document.title).strip(" .") or "DocsBee document"
     filename = f"{safe_name[:120]}.docx"
     from urllib.parse import quote
     return Response(
         content=docx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={
-            "Content-Disposition": f"attachment; filename=\"VoiceDocs-document.docx\"; filename*=UTF-8''{quote(filename)}",
+            "Content-Disposition": f"attachment; filename=\"DocsBee-document.docx\"; filename*=UTF-8''{quote(filename)}",
             "Content-Length": str(len(docx_bytes)),
             "Cache-Control": "no-store",
         },
@@ -412,7 +412,7 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
         else:
             remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, content_html)
     except HTTPException as exc:
-        raise HTTPException(status_code=502, detail="Google Drive is unavailable. The formatted version remains safely stored in VoiceDocs.") from exc
+        raise HTTPException(status_code=502, detail="Google Drive is unavailable. The formatted version remains safely stored in DocsBee.") from exc
     version.drive_file_id = remote.get("id")
     version.drive_web_view_link = remote.get("webViewLink") or version.drive_web_view_link
     version.backup_status = "backed_up"
