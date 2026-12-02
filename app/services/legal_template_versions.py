@@ -69,6 +69,9 @@ class LegalTemplateVersions:
             id=uuid4(), template_id=template.id, version_number=(latest or 0) + 1,
             language_code=language, content_html=data.content_html,
             field_schema=schema, review_status="draft", storage_owner_user_id=template.created_by)
+        TemplateContentStorage.protect_write(template, version, {
+            "content_html": data.content_html,
+        })
         db.add(version)
         db.flush()
         return version
@@ -93,7 +96,9 @@ class LegalTemplateVersions:
         if language != version.language_code:
             raise HTTPException(422, "Create a new version for a different language.")
         TemplateContentStorage.reopen_for_write(db, template, version)
-        version.content_html = data.content_html
+        TemplateContentStorage.protect_write(template, version, {
+            "content_html": data.content_html,
+        })
         version.field_schema = schema
         version.reviewed_by = None
         version.reviewed_at = None
