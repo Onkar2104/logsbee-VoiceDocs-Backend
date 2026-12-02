@@ -131,6 +131,8 @@ def legal_draft_preflight(
 def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     document = DocumentService._get_visible_document(db, document_id, user)
     _require_format_edit_access(db, document, user)
+    from app.services.organization_ai_policy import require_external_ai_consent
+    require_external_ai_consent(db, document.account_id)
     payload = payload if isinstance(payload, dict) else {}
     drafting_mode_value = payload.get("drafting_mode", False)
     if not isinstance(drafting_mode_value, bool):
