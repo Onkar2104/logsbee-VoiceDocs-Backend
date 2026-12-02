@@ -461,17 +461,39 @@ def test_encrypted_migration_roundtrip_and_retry(pg, encrypted_settings):
     with Session(pg) as db:
         preview = migrate(db, category="documents")
         assert preview["categories"]["documents"] == {
-            "candidates": 1, "encrypted": 0, "failed": 0}
+            "candidates": 1, "encrypted": 0, "failed": 0, "mixed_fields": 0}
         assert db.get(Document, rid).content == "original"
         report = migrate(db, apply=True, category="documents")
         assert report["categories"]["documents"] == {
-            "candidates": 1, "encrypted": 1, "failed": 0}
+            "candidates": 1, "encrypted": 1, "failed": 0, "mixed_fields": 0}
         assert migrate(db, apply=True, category="documents")["categories"]["documents"]["candidates"] == 0
     with Session(pg) as db:
         row = db.get(Document, rid)
         assert row.content == ""
         assert row.content_encrypted.startswith("v1:test:")
         assert read_document_payload(encrypted_settings, row)["content"] == "original"
+
+
+def test_encrypted_migration_reports_mixed_content_without_discarding_it(pg, encrypted_settings):
+    from app.services.fallback_encryption_migration import migrate
+    from app.services.document_fallback_storage import write_document_payload, read_document_payload
+    rid, _ = seed(pg)
+    with Session(pg) as db:
+        row = db.get(Document, rid)
+        write_document_payload(encrypted_settings, row, content="original",
+                               template_values_snapshot=None)
+        row.content = "conflicting plaintext"
+        envelope = row.content_encrypted
+        db.commit()
+        for apply in (False, True):
+            report = migrate(db, apply=apply, category="documents")
+            assert report["categories"]["documents"] == {
+                "candidates": 0, "encrypted": 0, "failed": 0, "mixed_fields": 1}
+            db.expire_all()
+            row = db.get(Document, rid)
+            assert row.content == "conflicting plaintext"
+            assert row.content_encrypted == envelope
+            assert read_document_payload(encrypted_settings, row)["content"] == "original"
 
 
 def test_encrypted_verified_cleanup(pg, monkeypatch, encrypted_settings):
