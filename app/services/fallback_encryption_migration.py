@@ -6,7 +6,7 @@ and production rollout procedures have been reviewed.
 import argparse
 import json
 
-from sqlalchemy import select, or_, and_, text
+from sqlalchemy import select, or_, and_, text, Text
 from app.core.config import settings
 from app.core.fallback_encryption_config import configured_read_cipher
 from app.models.document import Document
@@ -24,6 +24,8 @@ def categories():
     return {
         "documents": (d, ("content", "template_values_snapshot"),
             d.content_expired_at.is_(None) & d.fallback_created_at.is_not(None)),
+        "legacy_case_snapshots": (d, ("template_values_snapshot",),
+            d.template_values_snapshot.is_not(None)),
         "versions": (v, ("content_json", "content_html"),
             v.content_expired_at.is_(None) & v.fallback_created_at.is_not(None)),
         "version_metadata": (v, ("legal_metadata",), v.legal_metadata.is_not(None)),
@@ -52,10 +54,22 @@ def migrate(db, *, apply=False, category=None, batch_size=25):
     for name, (model, fields, eligible) in categories().items():
         if category is not None and name != category:
             continue
-        counts = {"candidates": 0, "encrypted": 0, "failed": 0}
+        counts = {"candidates": 0, "encrypted": 0, "failed": 0, "mixed_fields": 0}
         report["categories"][name] = counts
         predicate = or_(*(and_(getattr(model, field + "_encrypted").is_(None),
                                getattr(model, field).is_not(None)) for field in fields))
+        # Report non-placeholder plaintext alongside ciphertext; never discard a
+        # potentially divergent copy automatically.
+        from sqlalchemy import func
+        for field in fields:
+            column = getattr(model, field)
+            mixed = and_(getattr(model, field + "_encrypted").is_not(None), column.is_not(None))
+            if field in ("content", "content_html", "original_content_html", "formatted_content_html"):
+                mixed = and_(mixed, column != "")
+            elif field in ("content_json", "legal_metadata"):
+                mixed = and_(mixed, column.cast(Text) != "{}") if field == "content_json" else mixed
+            counts["mixed_fields"] += db.scalar(select(func.count()).select_from(model).where(eligible, mixed))
+        db.rollback()
         cursor = None
         while True:
             query = select(model.id).where(eligible, predicate)
@@ -136,7 +150,7 @@ def main():
                       backup_confirmed=args.backup_confirmed)
         report = migrate(db, apply=args.apply, category=args.category, batch_size=args.batch_size)
     print(json.dumps(report, indent=2))
-    return 2 if any(item["failed"] for item in report["categories"].values()) else 0
+    return 2 if any(item["failed"] or item["mixed_fields"] for item in report["categories"].values()) else 0
 
 
 if __name__ == "__main__":
