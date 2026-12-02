@@ -1,5 +1,9 @@
 """Complete pinned case templates without silently replacing document edits."""
 import json
+from uuid import uuid4
+from app.core.config import settings
+from app.services.document_fallback_storage import read_document_payload, write_document_payload
+from app.services.formatted_fallback_storage import protect_version
 from hashlib import sha256
 from datetime import datetime, timezone
 
@@ -76,17 +80,18 @@ class CaseTemplateCompletion:
         checked = validate_values(version.field_schema, values)
         rendered = render_template(content, version.field_schema, values)
         snapshot = {f.key: checked["values"].get(f.key) for f in schema.fields if not f.sensitive}
+        stored = read_document_payload(settings, doc)
         try:
-            previous = json.loads(doc.template_values_snapshot or "null")
+            previous = json.loads(stored["template_values_snapshot"] or "null")
             original = render_template(content, version.field_schema, previous)["content_html"] if isinstance(previous, dict) else None
         except (ValueError, TypeError):
             previous, original = None, None
-        refresh_token = sha256(json.dumps([str(doc.id), str(version.id), doc.content, doc.template_values_snapshot, snapshot, rendered["content_html"]], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        refresh_token = sha256(json.dumps([str(doc.id), str(version.id), stored["content"], stored["template_values_snapshot"], snapshot, rendered["content_html"]], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         return {"refresh_token": refresh_token, **rendered, **detect_missing_fields(content, version.field_schema, checked["values"]),
                 "values": snapshot, "case_id": case.id, "primary_document_id": doc.id,
                 "template_completion_status": case.template_completion_status,
                 "refresh_required": previous != snapshot,
-                "manual_edits_detected": original is None or original != doc.content}
+                "manual_edits_detected": original is None or original != stored["content"]}
 
     @classmethod
     def inspect(cls, db, user, case_id):
@@ -125,16 +130,18 @@ class CaseTemplateCompletion:
                     raise HTTPException(409, "Document is already up to date.")
                 if state["manual_edits_detected"]:
                     from app.services.document_formatting_service import sanitize_editor_html
-                    html, plain = sanitize_editor_html(doc.content)
-                    if html != doc.content:
+                    original_content = read_document_payload(settings, doc)["content"]
+                    html, plain = sanitize_editor_html(original_content)
+                    if html != original_content:
                         raise HTTPException(409, "Current content cannot be preserved exactly by the version editor. Refresh blocked.")
                     latest = db.scalar(select(func.max(DocumentFormatVersion.version_number)).where(DocumentFormatVersion.document_id == doc.id)) or 0
-                    saved = DocumentFormatVersion(document_id=doc.id, version_number=latest + 1,
+                    saved = DocumentFormatVersion(id=uuid4(), document_id=doc.id, version_number=latest + 1,
                         content_html=html, content_json={"blocks": [{"type": "paragraph", "text": plain}]},
                         legal_metadata={"formatting_mode": doc.formatting_mode, "jurisdiction": doc.jurisdiction,
                             "legal_category": doc.legal_category, "document_type": doc.document_type,
                             "source": "pre_template_refresh"},
                         created_by=ClientService.require_permission(user, "cases.update")[1])
+                    protect_version(saved)
                     db.add(saved)
                     db.flush()
                     preserved_version_id = saved.id
@@ -142,12 +149,16 @@ class CaseTemplateCompletion:
                 doc.canonical_content_sha256 = None
                 if was_external:
                     doc.fallback_created_at = datetime.now(timezone.utc)
-                doc.content = state["content_html"]
-                doc.template_values_snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
-                if was_external:
-                    from sqlalchemy.orm.attributes import flag_modified
-                    flag_modified(doc, "content")
-                    flag_modified(doc, "template_values_snapshot")
+                snapshot = json.dumps(state["values"], ensure_ascii=False, allow_nan=False)
+                if settings.fallback_content_encryption_enabled or getattr(doc, "content_encrypted", None) is not None or getattr(doc, "template_values_snapshot_encrypted", None) is not None:
+                    write_document_payload(settings, doc, content=state["content_html"], template_values_snapshot=snapshot)
+                else:
+                    doc.content = state["content_html"]
+                    doc.template_values_snapshot = snapshot
+                    if was_external:
+                        from sqlalchemy.orm.attributes import flag_modified
+                        flag_modified(doc, "content")
+                        flag_modified(doc, "template_values_snapshot")
                 doc.backup_status = "not_backed_up"
                 doc.updated_by = ClientService.require_permission(user, "cases.update")[1]
             elif finalize and state["refresh_required"]:
