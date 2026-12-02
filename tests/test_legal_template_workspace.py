@@ -76,16 +76,19 @@ def test_workspace_permission_failure(monkeypatch):
 
 
 def test_analysis_failure_preserves_draft(monkeypatch):
+    user = SimpleNamespace(id=str(uuid4()), account_id=str(uuid4()))
     version = draft()
     db = Mock()
     monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(return_value=version))
-    def fail(*args):
+    def fail(*args, consent_check):
+        assert consent_check.account_id == user.account_id
+        assert consent_check.actor_id == user.id
         db.commit.assert_called_once()
         raise HTTPException(503)
     monkeypatch.setattr(analysis, "analyze_template", fail)
     activate = Mock()
     monkeypatch.setattr(LegalTemplateActivation, "activate", activate)
-    result = WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+    result = WorkspaceAnalysis.analyze_saved(db, user, uuid4(), version.id)
     assert result["analysis_status"] == "failed"
     assert result["activated"] is False
     assert version.original_content_html == SOURCE
@@ -93,6 +96,7 @@ def test_analysis_failure_preserves_draft(monkeypatch):
 
 
 def test_analysis_success_activates(monkeypatch, isolate_drive_backup):
+    user = SimpleNamespace(id=str(uuid4()), account_id=str(uuid4()))
     version = draft()
     db = Mock()
     monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(return_value=version))
@@ -101,7 +105,7 @@ def test_analysis_success_activates(monkeypatch, isolate_drive_backup):
         "field_schema": {"schema_version": 1, "fields": []}}))
     activate = Mock()
     monkeypatch.setattr(LegalTemplateActivation, "activate", activate)
-    result = WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+    result = WorkspaceAnalysis.analyze_saved(db, user, uuid4(), version.id)
     assert result["activated"] is True
     assert version.analysis_status == "completed"
     activate.assert_called_once()
@@ -110,13 +114,14 @@ def test_analysis_success_activates(monkeypatch, isolate_drive_backup):
 
 
 def test_stale_analysis_rejected(monkeypatch):
+    user = SimpleNamespace(id=str(uuid4()), account_id=str(uuid4()))
     version = draft()
     changed = draft(original_content_html="<p>Changed</p>")
     monkeypatch.setattr(WorkspaceAnalysis, "_load", Mock(side_effect=[version, changed]))
     monkeypatch.setattr(analysis, "analyze_template", Mock(side_effect=HTTPException(503)))
     db = Mock()
     with pytest.raises(HTTPException) as exc:
-        WorkspaceAnalysis.analyze_saved(db, None, uuid4(), version.id)
+        WorkspaceAnalysis.analyze_saved(db, user, uuid4(), version.id)
     assert exc.value.status_code == 409
     db.rollback.assert_called_once()
 
