@@ -11,7 +11,7 @@ colorama==0.4.6
 cryptography==50.0.2
 dnspython==2.9.2
 email-validator==2.4.0
-fastapi==0.128.8
+fastapi==0.165.0
 greenlet==3.5.6
 h11==0.16.0
 httpcore==1.0.9
@@ -44,7 +44,7 @@ reportlab==4.5.1
 requests==2.34.2
 setuptools==84.1.0
 SQLAlchemy==2.0.55
-starlette==0.52.1
+starlette==1.10.0
 truststore==0.10.5
 typing-inspection==0.4.4
 typing_extensions==4.16.0
