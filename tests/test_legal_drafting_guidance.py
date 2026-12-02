@@ -1,3 +1,4 @@
+from functools import partial
 import json
 
 import pytest
@@ -96,7 +97,7 @@ def test_cheque_notice_drafting_prompt_is_used_and_preserves_rewritten_segments(
 
     monkeypatch.setattr(httpx, "post", fake_post)
     context = get_legal_context("IN", "banking-finance", "cheque-dishonour-notice")
-    structured, html = DocumentFormattingService.format_transcript(
+    structured, html = partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
         source, legal_context=context, drafting_mode=True
     )
 
@@ -116,7 +117,7 @@ def test_drafting_mode_requires_a_legal_context(monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
 
     with pytest.raises(HTTPException) as error:
-        DocumentFormattingService.format_transcript(
+        partial(DocumentFormattingService.format_transcript, consent_check=lambda: None)(
             "कर्ज दिले.", legal_context=None, drafting_mode=True
         )
     assert error.value.status_code == 422
