@@ -217,7 +217,9 @@ class DocumentService:
         from app.services.content_storage_status import storage_fields
         from app.core.config import settings
         from app.services.document_fallback_storage import read_document_payload
+        from app.services.document_export_policy import can_export
         for document in documents:
+            export_allowed = can_export(db, document, user)
             item = {
                 **storage_fields(document),
                 "id": document.id,
@@ -228,7 +230,8 @@ class DocumentService:
                 "legal_category": document.legal_category,
                 "document_type": document.document_type,
                 "backup_status": document.backup_status,
-                "drive_web_view_link": document.drive_web_view_link,
+                "drive_web_view_link": document.drive_web_view_link if export_allowed else None,
+                "can_export": export_allowed,
                 "audio_backup_status": "not_backed_up" if db.query(AudioRecording.id).filter(AudioRecording.document_id == document.id, AudioRecording.backup_status != "backed_up").count() else "backed_up",
                 "owner_user_id": document.owner_user_id,
                 "account_id": document.account_id,
