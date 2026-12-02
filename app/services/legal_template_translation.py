@@ -27,7 +27,7 @@ class LegalTemplateTranslation:
         return list(rows)
 
     @staticmethod
-    def _translate(source, language):
+    def _translate(source, language, *, consent_check=None):
         if not settings.gemini_api_key:
             raise HTTPException(503, "AI translation is unavailable.")
         payload = {
@@ -41,6 +41,8 @@ class LegalTemplateTranslation:
                 "field_schema": source.field_schema}, ensure_ascii=False)}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
+        if consent_check is not None:
+            consent_check()
         try:
             response = httpx.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
@@ -59,7 +61,7 @@ class LegalTemplateTranslation:
 
     @classmethod
     def create_system_translation(cls, db, user, template_id, data):
-        LegalTemplatePublication.require_reviewer(user)
+        account_id, _ = LegalTemplatePublication.require_reviewer(user)
         language = normalize_language(data.language_code)
         template = db.scalar(select(LegalTemplate).where(
             LegalTemplate.id == template_id, LegalTemplate.template_scope == "system",
@@ -90,7 +92,10 @@ class LegalTemplateTranslation:
                    and d["content_html"] == source.content_html
                    and d["field_schema"] == source.field_schema for d in drafts):
             raise HTTPException(409, "Source requires manual translation.")
-        draft = cls._translate(source, language)
+        from app.services.organization_ai_policy import require_external_ai_consent
+        require_external_ai_consent(db, account_id)
+        draft = cls._translate(source, language, consent_check=lambda:
+                               require_external_ai_consent(db, account_id))
         version = LegalTemplateVersion(id=uuid4(), version_number=1, **draft)
         db.add(version)
         db.flush()
