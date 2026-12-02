@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.services.content_storage_migration import candidates, migrate
 
-TARGET_REVISION = "0042_workspace_security_events"
+TARGET_REVISION = "0043_workspace_security_alerts"
 
 
 def verify_target(db, *, host, database, apply=False,
