@@ -1,6 +1,6 @@
-# VoiceDocs Backend
+# DocsBee Backend
 
-FastAPI backend for VoiceDocs.
+FastAPI backend for DocsBee.
 
 ## Local development
 
@@ -8,7 +8,7 @@ Keep the existing local service ports configured in your `env/.env`; this featur
 
 ## Transcription providers
 
-VoiceDocs keeps `faster-whisper` as its default transcription provider. An optional AI4Bharat IndicConformer provider is available for Hindi (`hi`) and Marathi (`mr`). Both providers use the existing authenticated `POST /api/transcriptions/` endpoint and return the same transcript response shape. The selected provider is included as `transcription_provider` in the response.
+DocsBee keeps `faster-whisper` as its default transcription provider. An optional AI4Bharat IndicConformer provider is available for Hindi (`hi`) and Marathi (`mr`). Both providers use the existing authenticated `POST /api/transcriptions/` endpoint and return the same transcript response shape. The selected provider is included as `transcription_provider` in the response.
 
 ### Existing Whisper provider
 
@@ -41,14 +41,14 @@ Official setup and model references:
 
 **Windows note:** AI4Bharat's NeMo installation is Linux-oriented. For this Windows development setup, use WSL2 with Ubuntu (or a Linux machine) rather than assuming the `reinstall.sh` instructions will work in native PowerShell. Install NeMo and run Uvicorn inside the same Linux environment.
 
-After installing AI4Bharat NeMo into the Python environment used by VoiceDocs, set:
+After installing AI4Bharat NeMo into the Python environment used by DocsBee, set:
 
 ```env
 TRANSCRIPTION_PROVIDER=indicconformer
 INDICCONFORMER_DEVICE=cpu
 ```
 
-Restart the VoiceDocs backend. Send `language=hi` for Hindi or `language=mr` for Marathi. IndicConformer does not use Whisper-style automatic language detection in this integration, so an explicit language is required. You can also test without changing `env/.env` by passing `provider=indicconformer` on the transcription request. The first request downloads the selected model from Hugging Face and loads it into memory; later requests reuse the in-memory model.
+Restart the DocsBee backend. Send `language=hi` for Hindi or `language=mr` for Marathi. IndicConformer does not use Whisper-style automatic language detection in this integration, so an explicit language is required. You can also test without changing `env/.env` by passing `provider=indicconformer` on the transcription request. The first request downloads the selected model from Hugging Face and loads it into memory; later requests reuse the in-memory model.
 
 IndicConformer expects 16 kHz mono WAV input. The backend converts supported uploaded audio to that format using PyAV before inference. The model response does not provide word-level timestamps or confidence, so the API returns a single full-audio segment and `language_probability: null` for this provider.
 
@@ -76,7 +76,7 @@ GEMINI_API_KEY=your_google_ai_studio_api_key
 DOCUMENT_AI_TIMEOUT_SECONDS=180
 ```
 
-The feature does not run formatting automatically when a document is saved. A formatting request creates a new version. Users can edit and replace the selected version or save the edited content as a new version. Original and formatted DOCX files use separate Google Drive files. VoiceDocs retains database copies when Drive backup succeeds or fails.
+The feature does not run formatting automatically when a document is saved. A formatting request creates a new version. Users can edit and replace the selected version or save the edited content as a new version. Original and formatted DOCX files use separate Google Drive files. DocsBee retains database copies when Drive backup succeeds or fails.
 
 
 ## Environment configuration
