@@ -108,7 +108,7 @@ class WorkspaceAnalysis:
             else:
                 template = db.get(LegalTemplate, version.template_id)
                 TemplateContentStorage.reopen_for_write(db, template, version)
-                version.content_html = result["content_html"]
+                TemplateContentStorage.protect_write(template, version, {"content_html": result["content_html"]})
                 version.field_schema = result["field_schema"]
                 version.analysis_content_hash = digest
                 version.analyzed_at = utc_now()
