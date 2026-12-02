@@ -608,6 +608,9 @@ def _document_response(db: Session, document, user) -> DocumentResponse:
         can_edit = bool(share and share.edit_request_status == "approved")
     from app.services.content_storage_status import storage_fields
     response = DocumentResponse.model_validate(document).model_copy(update=storage_fields(document))
+    from app.core.config import settings
+    from app.services.document_fallback_storage import read_document_payload
+    response = response.model_copy(update={"content": read_document_payload(settings, document)["content"]})
     from app.services.case_service import CaseService
     from app.services.client_service import ClientService
 
