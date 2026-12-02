@@ -13,7 +13,7 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
@@ -43,9 +43,9 @@ def candidates():
             .join(t, t.id == tv.template_id).where(t.template_scope == "custom",
             tv.content_expired_at.is_(None), tv.fallback_created_at.is_not(None)),
         "audio": select(a.id, a.user_id).where(a.is_deleted.is_(False),
-            a.content_expired_at.is_(None), a.file_data.is_not(None)),
+            a.content_expired_at.is_(None), or_(a.file_data.is_not(None), a.file_data_encrypted.is_not(None))),
         "transcripts": select(a.id, a.user_id).where(a.is_deleted.is_(False),
-            a.transcript_expired_at.is_(None), a.transcript.is_not(None)),
+            a.transcript_expired_at.is_(None), or_(a.transcript.is_not(None), a.transcript_encrypted.is_not(None))),
     }
 
 
