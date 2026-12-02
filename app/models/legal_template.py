@@ -61,6 +61,7 @@ class LegalTemplateVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     language_code: Mapped[str] = mapped_column(String(35), nullable=False)
     content_html: Mapped[str] = mapped_column(Text, nullable=False)
+    content_html_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     repository_content_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     canonical_drive_file_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     canonical_content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -69,7 +70,9 @@ class LegalTemplateVersion(Base):
     content_expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     original_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    original_content_html_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     formatted_content_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    formatted_content_html_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     analysis_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending", default="pending")
     analysis_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
