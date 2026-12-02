@@ -18,13 +18,14 @@ def _uuid(value):
 
 
 def emit_ai_event(operation, status, *, account_id=None, actor_id=None, model=None,
-                  http_status=None, duration_ms=None):
+                  http_status=None, duration_ms=None, policy_source=None):
     if operation not in OPERATIONS or status not in STATUSES:
         raise ValueError("Unsupported AI security event")
     event = {
         "event": "ai_security",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "operation": operation, "status": status,
+        "policy_source": policy_source if policy_source in ("default_enabled", "admin_enabled", "admin_disabled") else None,
         "account_id": _uuid(account_id), "actor_id": _uuid(actor_id),
         "model": model if model in MODELS else None,
         "http_status": http_status if type(http_status) is int and 100 <= http_status <= 599 else None,
@@ -48,7 +49,7 @@ class AuditedConsent:
     def __call__(self):
         from fastapi import HTTPException
         try:
-            self.check()
+            source = self.check()
         except HTTPException as exc:
             self.event("denied" if exc.status_code == 403 else "failed",
                        http_status=exc.status_code)
@@ -56,7 +57,7 @@ class AuditedConsent:
         except Exception:
             self.event("failed")
             raise
-        self.event("allowed")
+        self.event("allowed", policy_source=source)
 
 
 def audited_post(post, consent_check, model, url, **kwargs):
