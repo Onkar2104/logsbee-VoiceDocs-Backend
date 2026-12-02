@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.core.config import settings
+from app.services.ai_security_audit import AuditedConsent, audited_post
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
 from app.services.document_formatting_service import GEMINI_MODEL
@@ -41,10 +42,8 @@ class LegalTemplateTranslation:
                 "field_schema": source.field_schema}, ensure_ascii=False)}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
-        if consent_check is not None:
-            consent_check()
         try:
-            response = httpx.post(
+            response = audited_post(httpx.post, consent_check, GEMINI_MODEL,
                 f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json=payload, timeout=httpx.Timeout(60.0, connect=15.0))
@@ -61,7 +60,7 @@ class LegalTemplateTranslation:
 
     @classmethod
     def create_system_translation(cls, db, user, template_id, data):
-        account_id, _ = LegalTemplatePublication.require_reviewer(user)
+        account_id, actor_id = LegalTemplatePublication.require_reviewer(user)
         language = normalize_language(data.language_code)
         template = db.scalar(select(LegalTemplate).where(
             LegalTemplate.id == template_id, LegalTemplate.template_scope == "system",
@@ -93,9 +92,10 @@ class LegalTemplateTranslation:
                    and d["field_schema"] == source.field_schema for d in drafts):
             raise HTTPException(409, "Source requires manual translation.")
         from app.services.organization_ai_policy import require_external_ai_consent
-        require_external_ai_consent(db, account_id)
-        draft = cls._translate(source, language, consent_check=lambda:
-                               require_external_ai_consent(db, account_id))
+        consent = AuditedConsent(lambda: require_external_ai_consent(db, account_id),
+                                 "system_translation", account_id, actor_id)
+        consent()
+        draft = cls._translate(source, language, consent_check=consent)
         version = LegalTemplateVersion(id=uuid4(), version_number=1, **draft)
         db.add(version)
         db.flush()
