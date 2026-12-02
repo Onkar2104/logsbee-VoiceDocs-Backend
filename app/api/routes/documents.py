@@ -208,6 +208,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         document_title=document.title,
         additional_legal_details=clean_legal_draft_details,
         template_improvement=template_improvement,
+        consent_check=lambda: require_external_ai_consent(db, document.account_id),
     )
     formatting_fallback = False
     if template_improvement:
