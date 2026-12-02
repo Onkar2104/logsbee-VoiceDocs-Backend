@@ -50,3 +50,6 @@ employee_assignment_guards = Table(
     Column("user_id", UUID(as_uuid=True), primary_key=True),
     Column("blocked", Boolean, nullable=False, server_default=false()),
 )
+
+from app.models.organization_ai_policy import OrganizationAIPolicy
+__all__ += ["OrganizationAIPolicy"]
