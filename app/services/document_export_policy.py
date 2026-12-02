@@ -17,12 +17,15 @@ def audit_export(operation, outcome, document_id, user, target=None):
             return str(UUID(str(value)))
         except (ValueError, TypeError, AttributeError):
             return None
-    logger.info("%s", json.dumps({
+    event = {
         "event": "document_export", "timestamp": datetime.now(timezone.utc).isoformat(),
         "operation": operation, "outcome": outcome,
         "document_id": identifier(document_id), "actor_id": identifier(user.id),
         "account_id": identifier(user.account_id), "target_id": identifier(target),
-    }))
+    }
+    logger.info("%s", json.dumps(event))
+    from app.services.workspace_security_events import persist_event
+    persist_event(event)
 
 
 def can_export(db, document, user):
