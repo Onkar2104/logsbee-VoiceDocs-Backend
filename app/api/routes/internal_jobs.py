@@ -9,7 +9,7 @@ from app.db.session import engine, SessionLocal
 from app.services.document_service import DocumentService
 
 router = APIRouter(prefix="/internal/jobs", tags=["Internal jobs"])
-LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462303, "retention-notifications": 81462305, "security-cleanup": 81462306}
+LOCKS = {"trash-cleanup": 81462301, "payment-reminders": 81462302, "backup": 81462303, "expire-content": 81462303, "retention-notifications": 81462305, "security-cleanup": 81462306, "security-alerts": 81462306}
 
 
 @router.post("/{job}", include_in_schema=False)
@@ -22,6 +22,7 @@ def run_job(job: str, authorization: str = Header(default="")):
     enabled = {
         "backup": settings.cron_backup_enabled,
         "security-cleanup": settings.workspace_security_cleanup_enabled,
+        "security-alerts": settings.workspace_security_events_enabled and settings.workspace_security_alerts_enabled,
         "retention-notifications": settings.cron_expiration_notifications_enabled,
         "expire-content": settings.cron_content_expiration_enabled,
         "trash-cleanup": settings.cron_trash_cleanup_enabled,
@@ -40,6 +41,10 @@ def run_job(job: str, authorization: str = Header(default="")):
             if job == "trash-cleanup":
                 with SessionLocal() as db:
                     result = DocumentService.purge_expired_trash(db, dry_run=not settings.trash_cleanup_apply_enabled)
+            elif job == "security-alerts":
+                from app.services.workspace_security_notifications import run_cycle
+                with SessionLocal() as db:
+                    result = run_cycle(db, dry_run=False)
             elif job == "security-cleanup":
                 from app.services.workspace_security_retention import cleanup_security_events
                 with SessionLocal() as db:
