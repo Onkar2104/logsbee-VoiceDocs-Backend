@@ -1,3 +1,4 @@
+from functools import partial
 """Regression tests for reusable template analysis."""
 import json
 from types import SimpleNamespace
@@ -91,7 +92,7 @@ def test_mocked_ai_success(monkeypatch):
         return httpx.Response(200, request=httpx.Request("POST", url), json={
             "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
     monkeypatch.setattr(analysis.httpx, "post", post)
-    result = analysis.analyze_template("<p>Name:</p>", "en")
+    result = partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert "{{client.full_name}}" in result["content_html"]
     assert len(result["analysis_content_hash"]) == 64
 
@@ -102,7 +103,7 @@ def test_ai_http_failure(monkeypatch, status, expected):
     monkeypatch.setattr(analysis.httpx, "post", lambda url, **kw:
                         httpx.Response(status, request=httpx.Request("POST", url)))
     with pytest.raises(HTTPException) as exc:
-        analysis.analyze_template("<p>Name:</p>", "en")
+        partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert exc.value.status_code == expected
 
 
@@ -112,7 +113,7 @@ def test_ai_timeout(monkeypatch):
         raise httpx.ReadTimeout("timeout")
     monkeypatch.setattr(analysis.httpx, "post", post)
     with pytest.raises(HTTPException) as exc:
-        analysis.analyze_template("<p>Name:</p>", "en")
+        partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert exc.value.status_code == 504
 
 
@@ -121,14 +122,14 @@ def test_ai_invalid_response(monkeypatch):
     monkeypatch.setattr(analysis.httpx, "post", lambda url, **kw:
                         httpx.Response(200, request=httpx.Request("POST", url), json={}))
     with pytest.raises(HTTPException) as exc:
-        analysis.analyze_template("<p>Name:</p>", "en")
+        partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert exc.value.status_code == 502
 
 
 def test_missing_api_key(monkeypatch):
     monkeypatch.setattr(analysis, "settings", SimpleNamespace(gemini_api_key=""))
     with pytest.raises(HTTPException) as exc:
-        analysis.analyze_template("<p>Name:</p>", "en")
+        partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert exc.value.status_code == 503
 
 
@@ -144,7 +145,7 @@ def test_ai_fallback_success(monkeypatch, failures):
         return httpx.Response(200, request=request, json={
             "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
     monkeypatch.setattr(analysis.httpx, "post", post)
-    result = analysis.analyze_template("<p>Name:</p>", "en")
+    result = partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert "{{client.full_name}}" in result["content_html"]
     expected = ["gemini-3.5-flash-lite", "gemini-3.6-flash", analysis.GEMINI_MODEL]
     assert len(calls) == failures + 1
@@ -160,7 +161,7 @@ def test_ai_bounded_attempts(monkeypatch, status, count, expected):
         return httpx.Response(status, request=httpx.Request("POST", url))
     monkeypatch.setattr(analysis.httpx, "post", post)
     with pytest.raises(HTTPException) as exc:
-        analysis.analyze_template("<p>Name:</p>", "en")
+        partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert exc.value.status_code == expected
     assert len(calls) == count
 
@@ -216,7 +217,7 @@ def test_configured_timeouts_and_timeout_fallback(monkeypatch):
             "candidates": [{"content": {"parts": [{"text": json.dumps(plan("Name:"))}]}}]})
 
     monkeypatch.setattr(analysis.httpx, "post", post)
-    result = analysis.analyze_template("<p>Name:</p>", "en")
+    result = partial(analysis.analyze_template, consent_check=lambda: None)("<p>Name:</p>", "en")
     assert "{{client.full_name}}" in result["content_html"]
     assert [timeout.read for timeout in timeouts] == [90, 25, 25]
     assert all(timeout.connect == 15 for timeout in timeouts)
