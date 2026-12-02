@@ -60,11 +60,12 @@ class LegalTemplateWorkspace:
         version.canonical_content_sha256 = None
         if version.fallback_created_at is None:
             version.fallback_created_at = utc_now()
-        version.original_content_html = original_content_html
-        version.formatted_content_html = formatted_content_html
         version.active_content_variant = active_content_variant
-        version.content_html = (formatted_content_html if active_content_variant == "formatted"
-                                else original_content_html)
+        TemplateContentStorage.protect_write(template, version, {
+            "original_content_html": original_content_html,
+            "formatted_content_html": formatted_content_html,
+            "content_html": formatted_content_html if active_content_variant == "formatted" else original_content_html,
+        })
         version.field_schema = {"schema_version": 1, "fields": []}
         version.analysis_status = "pending"
         version.analysis_content_hash = None
