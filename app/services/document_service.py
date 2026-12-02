@@ -360,7 +360,7 @@ class DocumentService:
                 # instead of replacing every failure with the same generic message.
                 raise HTTPException(
                     status_code=502,
-                    detail=f"Google Drive backup failed: {exc.detail} Your document remains safely stored in VoiceDocs.",
+                    detail=f"Google Drive backup failed: {exc.detail} Your document remains safely stored in DocsBee.",
                 ) from exc
             if not remote:
                 raise HTTPException(status_code=409, detail="Connect Google Drive to back up this document.")
@@ -456,7 +456,7 @@ class DocumentService:
         document.updated_by = uuid.UUID(user.id)
         document.updated_at = datetime.now(timezone.utc)
 
-        # Commit the canonical VoiceDocs copy before attempting Google Drive.
+        # Commit the canonical DocsBee copy before attempting Google Drive.
         # Network failures must not prevent the user's document edits from saving.
         DocumentRepository.commit(db)
         db.refresh(document)
