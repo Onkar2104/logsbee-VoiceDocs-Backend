@@ -88,8 +88,10 @@ class WorkspaceAnalysis:
         result = None
         try:
             from app.services.organization_ai_policy import require_external_ai_consent
-            result = analyze_template(source, language, consent_check=lambda:
-                require_external_ai_consent(db, user.account_id))
+            from app.services.ai_security_audit import AuditedConsent
+            consent = AuditedConsent(lambda: require_external_ai_consent(db, user.account_id),
+                                     "template_analysis", user.account_id, user.id)
+            result = analyze_template(source, language, consent_check=consent)
             if result["analysis_content_hash"] != digest:
                 raise ValueError("Analysis hash mismatch.")
             validate_placeholders(result["content_html"], result["field_schema"])
