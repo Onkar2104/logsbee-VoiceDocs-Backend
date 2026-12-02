@@ -590,6 +590,7 @@ class DocumentFormattingService:
         document_title: str = "",
         additional_legal_details: dict | None = None,
         template_improvement: bool = False,
+        consent_check=None,
     ) -> tuple[dict, str]:
         source = (transcript or "").strip()
         if not source:
@@ -845,6 +846,8 @@ class DocumentFormattingService:
                 for attempt in range(max_attempts):
                     started_at = time.monotonic()
                     try:
+                        if consent_check is not None:
+                            consent_check()
                         candidate_response = httpx.post(
                             model_url,
                             headers=headers,
@@ -987,6 +990,8 @@ class DocumentFormattingService:
                         "\n\nCorrect the structure while preserving the original source exactly."
                     )
                 )
+                if consent_check is not None:
+                    consent_check()
                 retry_response = httpx.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{response_model}:generateContent",
                     headers=headers,
@@ -1005,6 +1010,8 @@ class DocumentFormattingService:
                 if document_mode == "draft" and not legal_context:
                     _validate_draft_numeric_facts(structured, source)
             except Exception as retry_error:
+                if isinstance(retry_error, HTTPException) and retry_error.status_code == 403:
+                    raise
                 logger.warning(
                     "Legal formatting correction attempt failed validation or provider request (exception_type=%s)",
                     type(retry_error).__name__,
