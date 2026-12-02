@@ -55,6 +55,11 @@ class Settings(BaseSettings):
 
     client_file_encryption_key: str = ""
 
+    # Separate keyring for temporary legal content; never reuse OAuth keys.
+    fallback_content_encryption_enabled: bool = False
+    fallback_content_encryption_keys: str = ""
+    fallback_content_encryption_active_key: str = ""
+
     # Google OAuth
     google_client_id: str
     google_client_secret: str
