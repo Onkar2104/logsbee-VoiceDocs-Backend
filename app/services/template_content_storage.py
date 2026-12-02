@@ -70,6 +70,23 @@ class TemplateContentStorage:
             else getattr(version, field, None) for field in cls.FIELDS}
 
     @classmethod
+    def protect_write(cls, template, version, values):
+        """Persist explicit content updates without exposing plaintext on flush."""
+        from app.core.config import settings
+        from app.services.fallback_row_storage import write_payload
+        if template.template_scope != "custom":
+            for field, value in values.items():
+                setattr(version, field, value)
+            return
+        if settings.fallback_content_encryption_enabled or any(
+            getattr(version, field + "_encrypted", None) is not None for field in values
+        ):
+            write_payload(settings, version, "legal_template_versions", values)
+        else:
+            for field, value in values.items():
+                setattr(version, field, value)
+
+    @classmethod
     def upload_custom(cls, db, owner_id, version):
         payload = {"schema_version": 1, **cls.local_payload(version)}
         cls.validate(payload)
@@ -98,8 +115,9 @@ class TemplateContentStorage:
         """Materialize a cleared version for read-only consumers without ORM writes."""
         if getattr(version, "content_expired_at", None) is not None:
             raise HTTPException(410, "Template content has expired.")
-        if (getattr(version, "fallback_created_at", None) is None
-                and getattr(version, "canonical_content_sha256", None)):
+        if ((getattr(version, "fallback_created_at", None) is None
+                and getattr(version, "canonical_content_sha256", None))
+                or any(getattr(version, field + "_encrypted", None) is not None for field in cls.FIELDS)):
             from sqlalchemy.orm.attributes import set_committed_value
             for field, value in cls.resolve(db, template, version).items():
                 set_committed_value(version, field, value)
