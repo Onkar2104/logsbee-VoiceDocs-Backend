@@ -11,13 +11,15 @@ from app.models.google_drive import AudioRecording
 from app.services.drive_content_storage import DriveContentStorage
 from app.services.google_drive_service import GoogleDriveService
 
+from app.services.audio_fallback_storage import audio_field, clear_audio_field
+
 log = logging.getLogger(__name__)
 
 
 def transcript_status(item):
     if item.transcript_expired_at is not None:
         return "expired"
-    if item.transcript is not None:
+    if audio_field(item, "transcript") is not None:
         return "backed_up" if item.transcript_drive_file_id and item.transcript_sha256 else "not_backed_up"
     return "backed_up" if item.transcript_drive_file_id and item.transcript_sha256 else "none"
 
@@ -25,8 +27,8 @@ def transcript_status(item):
 def read_transcript(db, item):
     if item.transcript_expired_at is not None:
         raise HTTPException(410, "Recording transcript has expired.")
-    if item.transcript is not None:
-        return item.transcript
+    if audio_field(item, "transcript") is not None:
+        return audio_field(item, "transcript")
     if not item.transcript_drive_file_id:
         return None
     if not item.transcript_sha256:
@@ -49,7 +51,7 @@ def backup_transcript(db, user_id, recording_id, *, clear=None):
         raise HTTPException(404, "Recording not found.")
     if item.transcript_expired_at is not None:
         raise HTTPException(410, "Recording transcript has expired.")
-    if item.transcript is None:
+    if audio_field(item, "transcript") is None:
         return transcript_status(item)
     if clear is None:
         clear = settings.verified_content_cleanup_enabled
@@ -58,7 +60,7 @@ def backup_transcript(db, user_id, recording_id, *, clear=None):
     if item.transcript_fallback_created_at is None:
         item.transcript_fallback_created_at = datetime.now(timezone.utc)
         db.commit()
-    snapshot = item.transcript
+    snapshot = audio_field(item, "transcript")
     age = item.transcript_fallback_created_at
     payload = {"schema_version": 1, "transcript": snapshot}
     connection = GoogleDriveService.connection(db, str(owner_id))
@@ -75,13 +77,13 @@ def backup_transcript(db, user_id, recording_id, *, clear=None):
         AudioRecording.is_deleted.is_(False)
     ).with_for_update().execution_options(populate_existing=True))
     if (current is None or current.transcript_expired_at is not None
-            or current.transcript != snapshot or current.transcript_fallback_created_at != age):
+            or audio_field(current, "transcript") != snapshot or current.transcript_fallback_created_at != age):
         db.rollback()
         raise HTTPException(409, "Transcript changed during backup.")
     current.transcript_drive_file_id = remote["file_id"]
     current.transcript_sha256 = remote["sha256"]
     if clear:
-        current.transcript = None
+        clear_audio_field(current, "transcript")
         current.transcript_fallback_created_at = None
     db.commit()
     return "backed_up"
