@@ -594,3 +594,77 @@ def test_ai_provider_retry_rechecks_committed_policy(pg):
             audited_post(post, consent, "gemini-3.8-flash", "https://example.invalid")
         assert exc.value.status_code == 403
         assert post.call_count == 1
+
+
+def _export_fixture(pg):
+    rid, owner_id = seed(pg)
+    with Session(pg) as db:
+        account = db.get(Document, rid).account_id
+        owner = _ai_member(account, admin=False)
+        owner.id = str(owner_id)
+        viewer = _ai_member(account, admin=False)
+        share = DocumentShare(document_id=rid, shared_with_user_id=UUID(viewer.id),
+                              shared_by_user_id=owner_id, edit_request_status="approved")
+        db.add(share)
+        db.commit()
+        assert share.can_export is False
+        return rid, owner, viewer, account
+
+
+def test_export_grant_and_revocation_persist_across_sessions(pg):
+    from fastapi import HTTPException
+    from app.services.document_export_policy import require_export, set_export_permission
+    rid, owner, viewer, account = _export_fixture(pg)
+    with Session(pg) as db:
+        with pytest.raises(HTTPException) as exc:
+            require_export(db, rid, viewer, "pdf")
+        assert exc.value.status_code == 403
+        set_export_permission(db, rid, UUID(viewer.id), True, owner)
+    with Session(pg) as db:
+        assert require_export(db, rid, viewer, "docx").id == rid
+        admin = _ai_member(account)
+        set_export_permission(db, rid, UUID(viewer.id), False, admin)
+    with Session(pg) as db:
+        with pytest.raises(HTTPException) as exc:
+            require_export(db, rid, viewer, "docx")
+        assert exc.value.status_code == 403
+        share = db.scalar(select(DocumentShare).where(DocumentShare.document_id == rid))
+        assert share.edit_request_status == "approved"
+
+
+def test_export_grant_cannot_cross_organization_or_be_self_granted(pg):
+    from fastapi import HTTPException
+    from app.services.document_export_policy import require_export, set_export_permission
+    rid, owner, viewer, _ = _export_fixture(pg)
+    foreign = _ai_member(uuid4())
+    with Session(pg) as db:
+        for actor, expected in ((viewer, 403), (foreign, 404)):
+            with pytest.raises(HTTPException) as exc:
+                set_export_permission(db, rid, UUID(viewer.id), True, actor)
+            assert exc.value.status_code == expected
+        set_export_permission(db, rid, UUID(viewer.id), True, owner)
+    with Session(pg) as db:
+        with pytest.raises(HTTPException) as exc:
+            require_export(db, rid, foreign, "pdf")
+        assert exc.value.status_code == 404
+
+
+def test_export_grant_removed_when_share_is_revoked(pg):
+    from fastapi import HTTPException
+    from app.services.document_export_policy import require_export, set_export_permission
+    from app.services.document_service import DocumentService
+    rid, owner, viewer, _ = _export_fixture(pg)
+    with Session(pg) as db:
+        set_export_permission(db, rid, UUID(viewer.id), True, owner)
+        DocumentService.revoke_share(db, rid, UUID(viewer.id), owner)
+    with Session(pg) as db:
+        with pytest.raises(HTTPException) as exc:
+            require_export(db, rid, viewer, "pdf")
+        assert exc.value.status_code == 404
+        db.add(DocumentShare(document_id=rid, shared_with_user_id=UUID(viewer.id),
+                             shared_by_user_id=UUID(owner.id)))
+        db.commit()
+    with Session(pg) as db:
+        with pytest.raises(HTTPException) as exc:
+            require_export(db, rid, viewer, "pdf")
+        assert exc.value.status_code == 403
