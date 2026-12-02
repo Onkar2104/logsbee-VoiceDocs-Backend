@@ -40,7 +40,8 @@ def get_policy(db: Session = Depends(get_db),
                user: LogsbeeUserContext = Depends(get_current_user)):
     account, _, admin = organization_context(user)
     row = db.get(OrganizationAIPolicy, account)
-    return {"external_ai_enabled": row.external_ai_enabled if row else False,
+    return {"external_ai_enabled": row.external_ai_enabled if row else True,
+            "policy_source": ("admin_enabled" if row.external_ai_enabled else "admin_disabled") if row else "default_enabled",
             "updated_at": row.updated_at if row else None,
             "can_manage": admin}
 
@@ -66,4 +67,5 @@ def update_policy(payload: AIPolicyUpdate, db: Session = Depends(get_db),
     emit_ai_event("policy_update", "enabled" if payload.external_ai_enabled else "disabled",
                   account_id=account, actor_id=actor)
     return {"external_ai_enabled": payload.external_ai_enabled,
+            "policy_source": "admin_enabled" if payload.external_ai_enabled else "admin_disabled",
             "updated_at": now, "can_manage": True}
