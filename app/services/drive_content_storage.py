@@ -33,7 +33,7 @@ class DriveContentStorage:
             page = GoogleDriveService._drive_request("GET", f"{DRIVE_API}/files", token, params=params).json()
             for candidate in page.get("files", []):
                 if (candidate.get("id") and str(candidate.get("size")) == str(len(data))
-                        and candidate.get("md5Checksum") == hashlib.md5(data).hexdigest()):
+                        and candidate.get("md5Checksum") == hashlib.md5(data, usedforsecurity=False).hexdigest()):
                     return {"file_id": candidate["id"], "sha256": digest, "size": len(data)}
             page_token = page.get("nextPageToken")
             if not page_token:
@@ -59,7 +59,7 @@ class DriveContentStorage:
             content=body,
         ).json()
         if (not remote.get("id") or str(remote.get("size")) != str(len(data))
-                or remote.get("md5Checksum") != hashlib.md5(data).hexdigest()):
+                or remote.get("md5Checksum") != hashlib.md5(data, usedforsecurity=False).hexdigest()):
             raise HTTPException(502, "Google Drive content upload could not be verified.")
         return {"file_id": remote["id"], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
