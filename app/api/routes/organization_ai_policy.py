@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies.current_user import get_current_user
 from app.db.session import get_db
+from app.services.ai_security_audit import emit_ai_event
 from app.models.organization_ai_policy import OrganizationAIPolicy
 from app.schemas.logsbee import LogsbeeUserContext
 
@@ -49,6 +50,7 @@ def update_policy(payload: AIPolicyUpdate, db: Session = Depends(get_db),
                   user: LogsbeeUserContext = Depends(get_current_user)):
     account, actor, admin = organization_context(user)
     if not admin:
+        emit_ai_event("policy_update", "denied", account_id=account, actor_id=actor, http_status=403)
         raise HTTPException(403, "Organization administrator required.")
     now = datetime.now(timezone.utc)
     values = {"external_ai_enabled": payload.external_ai_enabled,
@@ -61,5 +63,7 @@ def update_policy(payload: AIPolicyUpdate, db: Session = Depends(get_db),
     except Exception:
         db.rollback()
         raise
+    emit_ai_event("policy_update", "enabled" if payload.external_ai_enabled else "disabled",
+                  account_id=account, actor_id=actor)
     return {"external_ai_enabled": payload.external_ai_enabled,
             "updated_at": now, "can_manage": True}
