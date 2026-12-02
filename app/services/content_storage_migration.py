@@ -34,7 +34,8 @@ def candidates():
             d.content_expired_at.is_(None), d.fallback_created_at.is_not(None)),
         "legacy_case_snapshots": select(d.id, d.owner_user_id).where(d.is_deleted.is_(False),
             d.content_expired_at.is_(None), d.fallback_created_at.is_(None),
-            d.template_values_snapshot.is_not(None), d.content == "",
+            or_(d.template_values_snapshot.is_not(None), d.template_values_snapshot_encrypted.is_not(None)),
+            d.content == "", d.content_encrypted.is_(None),
             d.canonical_drive_file_id.is_not(None), d.canonical_content_sha256.is_not(None)),
         "formatted_versions": select(v.id, d.owner_user_id).join(d, d.id == v.document_id).where(
             d.is_deleted.is_(False), v.is_deleted.is_(False), v.content_expired_at.is_(None),
