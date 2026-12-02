@@ -16,6 +16,8 @@ class PaymentReminderTemplateTests(unittest.TestCase):
                     self.assertIn("01 December 2026", result[key])
                     self.assertIn("Example Legal", result[key])
                     self.assertIn("stop receiving", result[key])
+                    self.assertIn("Sent via DocsBee.", result[key])
+                    self.assertNotIn("VoiceDocs", result[key])
 
     def test_organization_is_escaped_in_html(self):
         result = build_payment_reminder(date(2026, 12, 1), "10", "today", "<Legal & Co>")
