@@ -111,17 +111,17 @@ class CaseTemplateAnalysis:
                 pinned = data.model_copy(update={"template": data.template.model_copy(
                     update={"template_id": template_id, "version_id": version_id})})
             return cls._load(db, user, client_id, pinned, lock=lock)
-        return cls._prepare(db, load, user.account_id)
+        return cls._prepare(db, load, user.account_id, user.id)
 
     @classmethod
     def prepare_supporting(cls, db, user, case_id, template_id, version_id):
         def load(tid=None, vid=None, *, lock=False):
             return cls._load_supporting(db, user, case_id, tid or template_id,
                                         vid or version_id, lock=lock)
-        return cls._prepare(db, load, user.account_id)
+        return cls._prepare(db, load, user.account_id, user.id)
 
     @classmethod
-    def _prepare(cls, db, load, account_id):
+    def _prepare(cls, db, load, account_id, actor_id):
         """Own transaction boundaries; never call from atomic case creation."""
         try:
             template, version = load()
@@ -152,8 +152,10 @@ class CaseTemplateAnalysis:
 
                 # Only reusable source and language leave the backend.
                 from app.services.organization_ai_policy import require_external_ai_consent
-                result = analyze_template(source, language, consent_check=lambda:
-                    require_external_ai_consent(db, account_id))
+                from app.services.ai_security_audit import AuditedConsent
+                consent = AuditedConsent(lambda: require_external_ai_consent(db, account_id),
+                                         "case_template_analysis", account_id, actor_id)
+                result = analyze_template(source, language, consent_check=consent)
                 if result["analysis_content_hash"] != digest:
                     raise ValueError("Analysis hash mismatch.")
                 validate_placeholders(result["content_html"], result["field_schema"])
