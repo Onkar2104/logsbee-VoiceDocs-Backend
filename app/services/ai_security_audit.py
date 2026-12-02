@@ -31,3 +31,51 @@ def emit_ai_event(operation, status, *, account_id=None, actor_id=None, model=No
         "duration_ms": duration_ms if type(duration_ms) is int and duration_ms >= 0 else None,
     }
     logger.info("%s", json.dumps(event, separators=(",", ":")))
+
+
+class AuditedConsent:
+    """Bind audit identity to a server-authorized consent callback."""
+    def __init__(self, check, operation, account_id, actor_id):
+        self.check = check
+        self.operation = operation
+        self.account_id = account_id
+        self.actor_id = actor_id
+
+    def event(self, status, **metadata):
+        emit_ai_event(self.operation, status, account_id=self.account_id,
+                      actor_id=self.actor_id, **metadata)
+
+    def __call__(self):
+        from fastapi import HTTPException
+        try:
+            self.check()
+        except HTTPException as exc:
+            self.event("denied" if exc.status_code == 403 else "failed",
+                       http_status=exc.status_code)
+            raise
+        except Exception:
+            self.event("failed")
+            raise
+        self.event("allowed")
+
+
+def audited_post(post, consent_check, model, url, **kwargs):
+    """Check consent just before sending; log transport outcome, not body."""
+    from time import monotonic
+    if consent_check is not None:
+        consent_check()
+    audit = consent_check if isinstance(consent_check, AuditedConsent) else None
+    if audit is not None:
+        audit.event("submitted", model=model)
+    start = monotonic()
+    try:
+        response = post(url, **kwargs)
+    except Exception:
+        if audit is not None:
+            audit.event("failed", model=model, duration_ms=int((monotonic()-start)*1000))
+        raise
+    if audit is not None:
+        code = response.status_code
+        audit.event("response" if 200 <= code < 300 else "failed", model=model,
+                    http_status=code, duration_ms=int((monotonic()-start)*1000))
+    return response
