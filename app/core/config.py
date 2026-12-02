@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     document_ai_fallback_timeout_seconds: float = 60.0
 
     voicedocs_reminder_service_token: str = ""
+    workspace_security_events_enabled: bool = False
     cron_enabled: bool = False
     cron_secret: str = ""
     cron_backup_enabled: bool = False
