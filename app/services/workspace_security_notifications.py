@@ -47,6 +47,18 @@ def run_cycle(db, *, dry_run=True):
         except Exception:
             counts["failed"] += 1
             continue
+        # Reconcile pending deliveries against the latest authorized recipients.
+        # A removed administrator must not keep a pending delivery indefinitely.
+        current_ids = {uid for uid, _ in recipients}
+        outstanding = db.scalars(select(WorkspaceSecurityDelivery).where(
+            WorkspaceSecurityDelivery.event_id == row.id,
+            WorkspaceSecurityDelivery.status == "pending"
+        )).all()
+        for delivery in outstanding:
+            if delivery.user_id not in current_ids:
+                delivery.status = "skipped"
+                counts["skipped"] += 1
+        db.commit()
         pending = False
         for uid, email in recipients:
             delivery = db.scalar(select(WorkspaceSecurityDelivery).where(
