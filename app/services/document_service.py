@@ -273,8 +273,11 @@ class DocumentService:
         if document.content_expired_at is not None:
             return False
         document_id = document.id
-        snapshot = document.content
-        values_snapshot = document.template_values_snapshot
+        from app.core.config import settings
+        from app.services.document_fallback_storage import read_document_payload
+        payload = read_document_payload(settings, document)
+        snapshot = payload["content"]
+        values_snapshot = payload["template_values_snapshot"]
         owner_id = document.owner_user_id
         fallback_age = document.fallback_created_at
         if fallback_age is None:
@@ -289,7 +292,7 @@ class DocumentService:
         document = db.query(Document).filter(Document.id == document_id, Document.is_deleted.is_(False)).populate_existing().with_for_update().one_or_none()
         if (document is None or document.content_expired_at is not None
                 or document.owner_user_id != owner_id or document.fallback_created_at != fallback_age
-                or document.content != snapshot or document.template_values_snapshot != values_snapshot):
+                or read_document_payload(settings, document) != payload):
             db.rollback()
             return False
         document.canonical_drive_file_id = remote["file_id"]
