@@ -26,6 +26,9 @@ def _backup_payload(model, row, fields):
         from app.services.document_fallback_storage import read_document_payload
         values = read_document_payload(settings, row)
         return {name: values[name] for name in fields}
+    if model is LegalTemplateVersion:
+        values = TemplateContentStorage.local_payload(row)
+        return {name: values[name] for name in fields}
     return {name: getattr(row, name) for name in fields}
 
 
