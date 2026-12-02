@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.services.content_storage_migration import candidates, migrate
 
-TARGET_REVISION = "0038_content_retention_notices"
+TARGET_REVISION = "0039_fallback_encryption"
 
 
 def verify_target(db, *, host, database, apply=False,
