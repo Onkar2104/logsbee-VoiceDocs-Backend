@@ -1,0 +1,33 @@
+"""Emit structured AI security events to the application log."""
+import json
+import logging
+from datetime import datetime, timezone
+from uuid import UUID
+
+logger = logging.getLogger("docsbee.security.ai")
+OPERATIONS = {"document_format", "template_format", "template_analysis", "case_template_analysis", "system_translation", "policy_update"}
+STATUSES = {"allowed", "denied", "enabled", "disabled", "submitted", "response", "failed"}
+MODELS = {"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"}
+
+
+def _uuid(value):
+    try:
+        return str(UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def emit_ai_event(operation, status, *, account_id=None, actor_id=None, model=None,
+                  http_status=None, duration_ms=None):
+    if operation not in OPERATIONS or status not in STATUSES:
+        raise ValueError("Unsupported AI security event")
+    event = {
+        "event": "ai_security",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "operation": operation, "status": status,
+        "account_id": _uuid(account_id), "actor_id": _uuid(actor_id),
+        "model": model if model in MODELS else None,
+        "http_status": http_status if type(http_status) is int and 100 <= http_status <= 599 else None,
+        "duration_ms": duration_ms if type(duration_ms) is int and duration_ms >= 0 else None,
+    }
+    logger.info("%s", json.dumps(event, separators=(",", ":")))
