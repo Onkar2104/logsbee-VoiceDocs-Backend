@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     voicedocs_reminder_service_token: str = ""
     workspace_security_events_enabled: bool = False
+    workspace_security_alerts_enabled: bool = False
     workspace_security_retention_days: int = 90
     workspace_security_cleanup_enabled: bool = False
     cron_enabled: bool = False
