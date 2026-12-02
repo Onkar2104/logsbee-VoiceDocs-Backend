@@ -753,3 +753,96 @@ def test_encrypted_legacy_snapshot_recovery(pg, monkeypatch, encrypted_settings)
         assert read_document_payload(encrypted_settings, row) == payload
         assert row.canonical_drive_file_id == "replacement"
         assert row.fallback_created_at is not None
+
+
+@pytest.mark.parametrize("variant", ["original", "formatted"])
+def test_encrypted_custom_template_workspace_lifecycle(pg, monkeypatch, encrypted_settings, variant):
+    from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
+    from app.services.legal_template_workspace import LegalTemplateWorkspace as Workspace
+    from app.services.legal_template_activation import LegalTemplateActivation as Activation
+    from app.services.template_content_storage import TemplateContentStorage as Storage
+    from app.services.verified_template_cleanup import clear_verified_template
+    from fastapi import HTTPException
+
+    tid, owner, account = uuid4(), uuid4(), uuid4()
+    with Session(pg) as db:
+        db.add(LegalTemplate(id=tid, account_id=account, name="Isolated template",
+            template_key="test-private", template_scope="custom", template_kind="supporting",
+            legal_category="civil", case_type="test", document_type="notice", created_by=owner))
+        db.commit()
+
+    # Exercise the actual workspace and activation services with an isolated
+    # authorized parent lookup; authorization itself has separate tests.
+    def managed(db, user, template_id, *, lock=False):
+        assert template_id == tid
+        return db.scalar(select(LegalTemplate).where(LegalTemplate.id == tid).with_for_update())
+    monkeypatch.setattr(Repository, "get_managed", managed)
+
+    def check(db, vid, expected):
+        row = db.get(LegalTemplateVersion, vid)
+        assert Storage.local_payload(row) == expected
+        raw = db.execute(text(
+            "SELECT content_html, original_content_html, formatted_content_html, "
+            "content_html_encrypted, original_content_html_encrypted, formatted_content_html_encrypted "
+            "FROM legal_template_versions WHERE id = :id"), {"id": vid}).one()
+        assert tuple(raw[:3]) == ("", "", "")
+        assert all(value.startswith("v1:test:") for value in raw[3:])
+        return row
+
+    original, formatted = "<p>Private source</p>", "<h1>Private formatted</h1>"
+    expected = {"original_content_html": original, "formatted_content_html": formatted,
+                "content_html": original if variant == "original" else formatted}
+    with Session(pg) as db:
+        row = Workspace.save_draft(db, None, tid, language_code="en",
+            original_content_html=original, formatted_content_html=formatted,
+            active_content_variant=variant)
+        vid = row.id
+        db.commit()
+    with Session(pg) as db:
+        check(db, vid, expected)
+        original = "<p>Edited private source</p>"
+        formatted = "<h1>Edited private formatted</h1>"
+        Workspace.save_draft(db, None, tid, language_code="en", version_id=vid,
+            original_content_html=original, formatted_content_html=formatted,
+            active_content_variant=variant)
+        db.commit()
+    expected = {"original_content_html": original, "formatted_content_html": formatted,
+                "content_html": original if variant == "original" else formatted}
+    with Session(pg) as db:
+        check(db, vid, expected)
+        Activation.activate(db, None, tid, vid)
+        db.commit()
+    with Session(pg) as db:
+        row = check(db, vid, expected)
+        assert row.activated_at is not None
+        assert db.get(LegalTemplate, tid).status == "published"
+        with pytest.raises(HTTPException) as exc:
+            Workspace.save_draft(db, None, tid, language_code="en", version_id=vid,
+                original_content_html=original)
+        assert exc.value.status_code == 409
+        db.rollback()
+        revision = Workspace.create_revision(db, None, tid, vid)
+        revision_id = revision.id
+        assert revision_id != vid
+        db.commit()
+    with Session(pg) as db:
+        check(db, vid, expected)
+        revision = check(db, revision_id, expected)
+        assert revision.activated_at is None
+        assert revision.version_number == 2
+        row = db.get(LegalTemplateVersion, vid)
+        row.canonical_drive_file_id = "verified-template"
+        row.canonical_content_sha256 = "a" * 64
+        db.commit()
+    monkeypatch.setattr(cleanup.settings, "verified_content_cleanup_enabled", True)
+    monkeypatch.setattr(Storage, "drive_content", lambda *args: expected.copy())
+    with Session(pg) as db:
+        assert clear_verified_template(db, vid, dry_run=True)
+        check(db, vid, expected)
+        assert clear_verified_template(db, vid, dry_run=False)
+    with Session(pg) as db:
+        row = db.get(LegalTemplateVersion, vid)
+        assert row.fallback_created_at is None
+        assert all(getattr(row, field + "_encrypted") is None for field in Storage.FIELDS)
+        assert Storage.resolve(db, db.get(LegalTemplate, tid), row) == expected
+        check(db, revision_id, expected)
