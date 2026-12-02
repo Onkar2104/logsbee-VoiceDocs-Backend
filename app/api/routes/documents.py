@@ -23,6 +23,9 @@ from app.schemas.document import (
 )
 from app.schemas.logsbee import LogsbeeUserContext
 from app.services.document_service import DocumentService
+from app.services.formatted_fallback_storage import read_version, protect_version
+from app.services.document_fallback_storage import read_document_payload
+from app.core.config import settings
 from app.services.document_association_service import DocumentAssociationService
 from app.services.docx_converter import html_to_docx
 from app.services.legal_document_catalog import get_legal_catalog, get_legal_context, validate_document_metadata
@@ -118,7 +121,7 @@ def legal_draft_preflight(
         legal_context = get_legal_context(document.jurisdiction, document.legal_category, document.document_type)
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail="Select a valid legal category and document type first.") from exc
-    source = DocumentService._with_content(db, document).content
+    source = read_document_payload(settings, DocumentService._with_content(db, document))["content"]
     if re.search(r"</?(?:p|div|h[1-6]|ul|ol|li|br|strong|b|em|i|u|s|blockquote|a|img)\b", source, re.IGNORECASE):
         source, _images = DocumentFormattingService.prepare_source_with_image_placeholders(source)
     return assess_legal_draft_completeness(source, legal_context)
@@ -167,8 +170,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         db.commit()
         db.refresh(document)
 
-    source = DocumentService._with_content(db, document).content
-    source_identity = (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id)
+    source = read_document_payload(settings, DocumentService._with_content(db, document))["content"]
+    source_identity = (read_document_payload(settings, document)["content"], document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id)
     original_source = source
     images = {}
     if re.search(r"</?(?:p|div|h[1-6]|ul|ol|li|br|strong|b|em|i|u|s|blockquote|a|img)\b", source, re.IGNORECASE):
@@ -216,7 +219,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     document = _lock_document_for_version_write(db, document)
     _require_format_edit_access(db, document, user)
     DocumentService._with_content(db, document)
-    if source_identity != (document.content, document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
+    if source_identity != (read_document_payload(settings, document)["content"], document.title, document.formatting_mode, document.jurisdiction, document.legal_category, document.document_type, document.document_language, document.active_format_version_id):
         raise HTTPException(409, "Document changed during AI processing. Please try again.")
     if template_improvement:
         _, before = sanitize_editor_html(original_source)
@@ -227,6 +230,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         DocumentFormatVersion.document_id == document.id
     ).order_by(DocumentFormatVersion.version_number.desc()).first()
     version = DocumentFormatVersion(
+        id=uuid.uuid4(),
         document_id=document.id,
         version_number=(latest.version_number + 1) if latest else 1,
         content_json=structured,
@@ -244,6 +248,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         }),
         created_by=uuid.UUID(user.id),
     )
+    protect_version(version)
     db.add(version)
     db.flush()
     document.active_format_version_id = version.id
@@ -253,7 +258,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     db.refresh(version)
     if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
-            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
+            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, read_version(version)["content_html"])
             version.drive_file_id = remote.get("id")
             version.drive_web_view_link = remote.get("webViewLink")
             version.backup_status = "backed_up"
@@ -268,9 +273,7 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
     return {
         "id": version.id,
         "version_number": version.version_number,
-        "content_json": version.content_json,
-        "content_html": version.content_html,
-        "legal_metadata": version.legal_metadata,
+        **read_version(version),
         "formatting_method": "local" if formatting_fallback else "ai",
         "backup_status": version.backup_status,
         "created_at": version.created_at,
@@ -296,6 +299,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
         raise HTTPException(status_code=422, detail="Formatted content could not be validated. Please try again.") from exc
     latest = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.document_id == document.id).order_by(DocumentFormatVersion.version_number.desc()).first()
     version = DocumentFormatVersion(
+        id=uuid.uuid4(),
         document_id=document.id,
         version_number=(latest.version_number + 1) if latest else 1,
         content_json={"blocks": [{"type": "paragraph", "text": plain_text}]},
@@ -307,6 +311,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
         created_by=uuid.UUID(user.id),
     )
     version.legal_metadata = {**(version.legal_metadata or {}), "source": "manual_save"}
+    protect_version(version)
     db.add(version)
     db.flush()
     document.active_format_version_id = version.id
@@ -316,7 +321,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
     db.refresh(version)
     if GoogleDriveService.connection(db, str(document.owner_user_id)):
         try:
-            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, version.content_html)
+            remote = GoogleDriveService.upload_formatted_version(db, str(document.owner_user_id), str(document.id), version.version_number, document.title, read_version(version)["content_html"])
             version.drive_file_id = remote.get("id")
             version.drive_web_view_link = remote.get("webViewLink")
             version.backup_status = "backed_up"
@@ -327,7 +332,7 @@ def create_document_version(document_id: uuid.UUID, payload: dict, db: Session =
             version = db.query(DocumentFormatVersion).filter(DocumentFormatVersion.id == version.id).first()
     if version.backup_status == "backed_up" and not version.canonical_content_sha256:
         _stage_version_content(db, document, version)
-    return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at}
+    return {"id": version.id, "version_number": version.version_number, **read_version(version), "backup_status": version.backup_status, "created_at": version.created_at}
 
 @router.put("/{document_id}/versions/{version_id}")
 def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payload: dict, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
@@ -339,7 +344,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
         raise HTTPException(status_code=404, detail="Formatted version not found.")
     if version.content_expired_at is not None:
         raise HTTPException(410, "Formatted version content has expired.")
-    if (version.legal_metadata or {}).get("source") == "pre_template_refresh":
+    if (read_version(version)["legal_metadata"] or {}).get("source") == "pre_template_refresh":
         raise HTTPException(409, "Preserved content is read-only. Save a new version instead.")
     try:
         html, plain_text = sanitize_editor_html(payload.get("content_html"))
@@ -355,6 +360,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
         if document.formatting_mode == "legal" else {"formatting_mode": "general"}
     )
     version.legal_metadata = {**(version.legal_metadata or {}), "source": "manual_save"}
+    protect_version(version)
     version.updated_at = datetime.now(timezone.utc)
     version.backup_status = "not_backed_up"
     document.active_format_version_id = version.id
@@ -386,7 +392,7 @@ def replace_document_version(document_id: uuid.UUID, version_id: uuid.UUID, payl
     db.refresh(version)
     if version.backup_status == "backed_up" and not version.canonical_content_sha256:
         _stage_version_content(db, document, version)
-    return {"id": version.id, "version_number": version.version_number, "content_json": version.content_json, "content_html": version.content_html, "legal_metadata": version.legal_metadata, "backup_status": version.backup_status, "created_at": version.created_at, "updated_at": version.updated_at}
+    return {"id": version.id, "version_number": version.version_number, **read_version(version), "backup_status": version.backup_status, "created_at": version.created_at, "updated_at": version.updated_at}
 
 @router.post("/{document_id}/versions/{version_id}/backup")
 def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
@@ -398,7 +404,7 @@ def backup_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: S
         raise HTTPException(status_code=404, detail="Formatted version not found.")
     if version.content_expired_at is not None:
         raise HTTPException(410, "Formatted version content has expired.")
-    content_html = version.content_html
+    content_html = read_version(version)["content_html"]
     if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
         from app.services.drive_content_storage import DriveContentStorage
         payload = DriveContentStorage.download(db, document.owner_user_id,
@@ -436,7 +442,7 @@ def list_document_versions(document_id: uuid.UUID, db: Session = Depends(get_db)
             "id": item.id,
             "version_number": item.version_number,
             **storage_fields(item),
-            "version_source": (item.legal_metadata or {}).get("source", "legacy"),
+            "version_source": (read_version(item)["legal_metadata"] or {}).get("source", "legacy"),
             "backup_status": item.backup_status,
             "created_at": item.created_at,
             "updated_at": item.updated_at,
@@ -456,7 +462,8 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
         raise HTTPException(status_code=404, detail="Formatted version not found.")
     if version.content_expired_at is not None:
         raise HTTPException(410, "Formatted version content has expired.")
-    content_json, content_html = version.content_json, version.content_html
+    stored = read_version(version)
+    content_json, content_html = stored["content_json"], stored["content_html"]
     if version.fallback_created_at is None and version.canonical_drive_file_id and version.canonical_content_sha256:
         from app.services.drive_content_storage import DriveContentStorage
         payload = DriveContentStorage.download(
@@ -473,7 +480,7 @@ def get_document_version(document_id: uuid.UUID, version_id: uuid.UUID, db: Sess
         "version_number": version.version_number,
         "content_json": content_json,
         "content_html": content_html,
-        "legal_metadata": version.legal_metadata,
+        "legal_metadata": stored["legal_metadata"],
         "backup_status": version.backup_status,
         "created_at": version.created_at,
         "updated_at": version.updated_at,
