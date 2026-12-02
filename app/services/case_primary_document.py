@@ -69,6 +69,11 @@ class CasePrimaryDocument:
             template_values_snapshot=json.dumps(snapshot, ensure_ascii=False, allow_nan=False),
             template_review_status="draft", document_language=version.language_code,
             is_primary_case_document=True, backup_status="not_backed_up")
+        from app.core.config import settings
+        from app.services.document_fallback_storage import write_document_payload
+        if settings.fallback_content_encryption_enabled:
+            write_document_payload(settings, document, content=document.content,
+                                   template_values_snapshot=document.template_values_snapshot)
         db.add(document)
         db.flush()
         return document
