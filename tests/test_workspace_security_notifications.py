@@ -97,3 +97,22 @@ def test_uncertain_delivery_never_automatically_repeated(db):
 ])
 def test_alert_classification(category, metadata, expected):
     assert bool(worker.alert_kind(category, metadata)) is expected
+
+
+def test_pending_delivery_is_cancelled_after_admin_removal(db):
+    a, u = uuid4(), uuid4()
+    row = add_event(db, a)
+    recipients = [(u, "admin@example.com")]
+    worker.logsbee_client.get_security_admins.side_effect = [recipients, RuntimeError("identity unavailable")]
+    assert worker.run_cycle(db, dry_run=False)["failed"] == 1
+    delivery = db.scalar(select(WorkspaceSecurityDelivery))
+    assert delivery.status == "pending"
+    worker.logsbee_client.get_security_admins.side_effect = None
+    worker.logsbee_client.get_security_admins.return_value = []
+    assert worker.run_cycle(db, dry_run=False)["skipped"] == 1
+    assert delivery.status == "skipped"
+    assert row.notification_processed
+    worker._send_email.assert_not_called()
+    worker.logsbee_client.get_security_admins.return_value = recipients
+    assert worker.run_cycle(db, dry_run=False)["sent"] == 0
+    worker._send_email.assert_not_called()
