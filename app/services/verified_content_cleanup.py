@@ -7,6 +7,7 @@ from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.google_drive import GoogleDriveConnection
 from app.services.drive_content_storage import DriveContentStorage
+from app.services.fallback_row_storage import has_mixed_plaintext
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,9 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
     if parent is None or parent.is_deleted or parent.owner_user_id != owner_id:
         return False
     fields = FIELDS[model]
+    if has_mixed_plaintext(row, model.__tablename__, fields):
+        db.rollback()
+        return False
     snapshot = {"schema_version": 1, **_content_payload(model, row)}
     file_id, digest, age = row.canonical_drive_file_id, row.canonical_content_sha256, row.fallback_created_at
     # Remote helpers may commit; verify before acquiring the final database locks.
@@ -63,6 +67,7 @@ def clear_verified(db, model, row_id, owner_id, *, dry_run=True):
             or current.fallback_created_at != age or current.canonical_drive_file_id != file_id
             or current.canonical_content_sha256 != digest
             or (model is DocumentFormatVersion and current.document_id != parent_id)
+            or has_mixed_plaintext(current, model.__tablename__, fields)
             or _content_payload(model, current) != {key: snapshot[key] for key in fields}):
         db.rollback()
         return False
