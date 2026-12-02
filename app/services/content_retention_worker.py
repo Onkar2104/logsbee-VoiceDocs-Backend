@@ -26,10 +26,10 @@ def retention_inventory(db, *, now=None):
             LegalTemplate.template_scope == "custom", LegalTemplateVersion.canonical_content_sha256.is_(None), LegalTemplateVersion.canonical_drive_file_id.is_(None),
             LegalTemplateVersion.content_expired_at.is_(None)),
         "audio": select(AudioRecording).where(AudioRecording.is_deleted.is_(False),
-            AudioRecording.file_data.is_not(None), AudioRecording.content_expired_at.is_(None),
+            or_(AudioRecording.file_data.is_not(None), AudioRecording.file_data_encrypted.is_not(None)), AudioRecording.content_expired_at.is_(None),
             AudioRecording.drive_file_id.is_(None), AudioRecording.backup_status != "backed_up"),
         "transcripts": select(AudioRecording).where(AudioRecording.is_deleted.is_(False),
-            AudioRecording.transcript.is_not(None), AudioRecording.transcript_expired_at.is_(None),
+            or_(AudioRecording.transcript.is_not(None), AudioRecording.transcript_encrypted.is_not(None)), AudioRecording.transcript_expired_at.is_(None),
             AudioRecording.transcript_drive_file_id.is_(None), AudioRecording.transcript_sha256.is_(None)),
     }
     result = {}
@@ -70,7 +70,7 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
             LegalTemplateVersion.canonical_content_sha256.is_(None),
             LegalTemplateVersion.canonical_drive_file_id.is_(None))),
         ("audio", AudioRecording, select(AudioRecording).where(
-            AudioRecording.file_data.is_not(None), AudioRecording.drive_file_id.is_(None),
+            or_(AudioRecording.file_data.is_not(None), AudioRecording.file_data_encrypted.is_not(None)), AudioRecording.drive_file_id.is_(None),
             AudioRecording.backup_status != "backed_up", AudioRecording.is_deleted.is_(False))),
     )
     result = {}
@@ -88,9 +88,15 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
             if model is Document:
                 row.content = ""
                 row.template_values_snapshot = None
+                row.content_encrypted = None
+                row.template_values_snapshot_encrypted = None
             elif model is DocumentFormatVersion:
                 row.content_html = ""
                 row.content_json = {}
+                row.content_html_encrypted = None
+                row.content_json_encrypted = None
+                row.legal_metadata = None
+                row.legal_metadata_encrypted = None
             elif model is LegalTemplateVersion:
                 # Preserve null/non-null shape required by existing activation constraints.
                 row.content_html = ""
@@ -98,13 +104,17 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
                     row.original_content_html = ""
                 if row.formatted_content_html is not None:
                     row.formatted_content_html = ""
+                row.content_html_encrypted = None
+                row.original_content_html_encrypted = None
+                row.formatted_content_html_encrypted = None
             else:
                 row.file_data = None
+                row.file_data_encrypted = None
             row.content_expired_at = now
         db.commit()
     query = select(AudioRecording).where(
         AudioRecording.is_deleted.is_(False), AudioRecording.transcript_expired_at.is_(None),
-        AudioRecording.transcript.is_not(None), AudioRecording.transcript_drive_file_id.is_(None),
+        or_(AudioRecording.transcript.is_not(None), AudioRecording.transcript_encrypted.is_not(None)), AudioRecording.transcript_drive_file_id.is_(None),
         AudioRecording.transcript_sha256.is_(None),
         AudioRecording.transcript_fallback_created_at <= cutoff
     ).order_by(AudioRecording.transcript_fallback_created_at, AudioRecording.id).limit(limit)
@@ -115,6 +125,7 @@ def expire_unbacked_content(db, *, dry_run=True, now=None, limit=100):
     if not dry_run:
         for row in transcripts:
             row.transcript = None
+            row.transcript_encrypted = None
             row.transcript_expired_at = now
         db.commit()
     return {"dry_run": dry_run, "retention_days": 15, "candidates" if dry_run else "expired": result}
