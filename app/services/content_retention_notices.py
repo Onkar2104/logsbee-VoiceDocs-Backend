@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.dialects.postgresql import insert
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
@@ -22,9 +22,9 @@ def pending_resources():
             tv.fallback_created_at.label("started")).join(t, t.id == tv.template_id).where(
             t.template_scope == "custom", tv.content_expired_at.is_(None), tv.canonical_content_sha256.is_(None), tv.canonical_drive_file_id.is_(None)),
         "audio": select(a.id.label("resource_id"), a.user_id.label("owner_id"), a.fallback_created_at.label("started")).where(
-            a.is_deleted.is_(False), a.content_expired_at.is_(None), a.file_data.is_not(None), a.drive_file_id.is_(None), a.backup_status != "backed_up"),
+            a.is_deleted.is_(False), a.content_expired_at.is_(None), or_(a.file_data.is_not(None), a.file_data_encrypted.is_not(None)), a.drive_file_id.is_(None), a.backup_status != "backed_up"),
         "transcript": select(a.id.label("resource_id"), a.user_id.label("owner_id"), a.transcript_fallback_created_at.label("started")).where(
-            a.is_deleted.is_(False), a.transcript_expired_at.is_(None), a.transcript.is_not(None),
+            a.is_deleted.is_(False), a.transcript_expired_at.is_(None), or_(a.transcript.is_not(None), a.transcript_encrypted.is_not(None)),
             a.transcript_drive_file_id.is_(None), a.transcript_sha256.is_(None)),
     }
 
