@@ -184,6 +184,8 @@ class DocumentService:
             from app.services.fallback_payload_codec import read_field
             from app.services.encrypted_document_search import matches_content
             term = search.strip()
+            if len(term) > 256:
+                raise HTTPException(422, "Search must be at most 256 characters.")
             pattern = f"%{term}%"
             matches = []
             # Only decrypt candidates already scoped to the requesting account,
@@ -192,7 +194,11 @@ class DocumentService:
                 Document.content_encrypted.is_not(None),
                 Document.content_expired_at.is_(None),
             ).with_entities(Document.id, Document.content_encrypted).yield_per(100)
-            for row_id, envelope in candidates:
+            scanned_bytes = 0
+            for index, (row_id, envelope) in enumerate(candidates):
+                scanned_bytes += len(envelope)
+                if index >= 2000 or scanned_bytes > 32 * 1024 * 1024:
+                    raise HTTPException(422, "Encrypted search is too broad. Narrow the case or document filters and try again.")
                 content = read_field(settings, "documents", row_id, "content",
                                      plaintext=None, envelope=envelope)
                 if matches_content(content, pattern):
