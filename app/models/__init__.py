@@ -53,3 +53,6 @@ employee_assignment_guards = Table(
 
 from app.models.organization_ai_policy import OrganizationAIPolicy
 __all__ += ["OrganizationAIPolicy"]
+
+from app.models.security_event import SecurityEvent
+__all__ += ["SecurityEvent"]
