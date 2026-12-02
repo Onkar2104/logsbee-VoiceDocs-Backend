@@ -112,5 +112,30 @@ class LogsbeeClient:
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError("Reminder identity verification failed.") from None
 
+    def get_security_admins(self, account_id):
+        from email_validator import validate_email, EmailNotValidError
+        secret = settings.voicedocs_reminder_service_token
+        if len(secret) < 32:
+            raise RuntimeError("Security identity service is not configured.")
+        try:
+            account = UUID(str(account_id))
+            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
+                response = client.get("/api/internal/voicedocs/security-admins",
+                    params={"account_id": str(account)},
+                    headers={"Authorization": "Bearer " + secret})
+                response.raise_for_status()
+                rows = response.json()["items"]
+            result = {}
+            for row in rows:
+                if UUID(row["account_id"]) != account:
+                    raise ValueError("Invalid organization")
+                uid = UUID(row["user_id"])
+                if uid in result:
+                    raise ValueError("Duplicate recipient")
+                result[uid] = validate_email(row["email"], check_deliverability=False).normalized
+            return list(result.items())
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, EmailNotValidError):
+            raise RuntimeError("Security recipient verification failed.") from None
+
 
 logsbee_client = LogsbeeClient()
