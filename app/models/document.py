@@ -32,6 +32,7 @@ class Document(Base):
     source_type: Mapped[str] = mapped_column(String(20), nullable=False, default="regular", server_default="regular")
     template_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("legal_template_versions.id", ondelete="RESTRICT"), nullable=True)
     template_values_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    template_values_snapshot_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_review_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     document_language: Mapped[str | None] = mapped_column(String(35), nullable=True)
     is_primary_case_document: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
@@ -42,6 +43,7 @@ class Document(Base):
     document_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Retained during the transition to Drive-backed content so existing documents remain usable.
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     owner_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     account_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     client_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
