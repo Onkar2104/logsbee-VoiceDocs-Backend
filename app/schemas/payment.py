@@ -67,5 +67,11 @@ class CreditAllocate(BaseModel):
 
 class InitialPaymentDetails(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    fee: InitialFee
+    fee: InitialFee | None = None
     advance: InitialAdvance | None = None
+
+    @model_validator(mode='after')
+    def require_financial_action(self):
+        if self.fee is None and self.advance is None:
+            raise ValueError('Enter legal fees or an initial payment.')
+        return self

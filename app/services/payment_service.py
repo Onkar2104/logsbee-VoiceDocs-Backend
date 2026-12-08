@@ -325,8 +325,10 @@ class PaymentService:
     @classmethod
     def create_initial(cls, db, user, client_id, case_id, details):
         from app.schemas.payment import FeeCreate, PaymentCreate
-        fee = cls.create_fee(db, user, FeeCreate(client_id=client_id, case_id=case_id, **details.fee.model_dump()), commit=False)
+        fee = None
+        if details.fee is not None:
+            fee = cls.create_fee(db, user, FeeCreate(client_id=client_id, case_id=case_id, **details.fee.model_dump()), commit=False)
         if details.advance:
-            amount = min(details.advance.amount, fee.agreed_amount)
+            amount = min(details.advance.amount, fee.agreed_amount) if fee is not None else ZERO
             allocations = [{"fee_agreement_id":fee.id,"amount":amount}] if amount > ZERO else []
             cls.record(db, user, PaymentCreate(client_id=client_id, allocations=allocations, **details.advance.model_dump()), commit=False)

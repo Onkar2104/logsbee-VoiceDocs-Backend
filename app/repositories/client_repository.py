@@ -1,4 +1,5 @@
 from sqlalchemy import case, exists, func, or_
+import re
 from app.models.client import Client, ClientAssignment, CaseAssignment
 
 
@@ -30,12 +31,15 @@ class ClientRepository:
         if search and search.strip():
             term = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{term}%"
+            phone_term = re.sub(r"[\s().-]", "", search.strip())
             full_name = Client.first_name + " " + Client.last_name
-            fields = (Client.first_name, Client.last_name, full_name, Client.email, Client.phone_number)
-            partial = or_(*(field.ilike(pattern, escape="\\") for field in fields))
+            fields = (Client.first_name, Client.last_name, full_name, Client.email)
+            partial = or_(*(field.ilike(pattern, escape="\\") for field in fields),
+                          Client.phone_number.ilike(f"%{phone_term}%", escape="\\"))
             raw = search.strip()
             names = (Client.first_name, Client.last_name, full_name)
-            exact = or_(*(func.lower(field) == raw.lower() for field in fields))
+            exact = or_(*(func.lower(field) == raw.lower() for field in fields),
+                        Client.phone_number.ilike(f"%{phone_term}", escape="\\"))
             if db.get_bind().dialect.name == "postgresql" and len(raw) >= 3 and not any(c.isdigit() or c == "@" for c in raw):
                 fuzzy = or_(*(field.bool_op("%", precedence=5)(raw) for field in names))
                 query = query.filter(or_(partial, fuzzy))
@@ -44,7 +48,7 @@ class ClientRepository:
                 query = query.filter(partial)
                 ranking = [case((exact, 0), else_=1)]
         total = query.count()
-        items = query.order_by(*ranking, Client.created_at.desc(), Client.id.desc()).offset(
+        items = query.order_by(*ranking, Client.updated_at.desc(), Client.id.desc()).offset(
             (page - 1) * page_size
         ).limit(page_size).all()
         return items, total
