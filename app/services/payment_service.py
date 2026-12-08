@@ -57,6 +57,10 @@ class PaymentService:
             raise HTTPException(409,"Restore archived client first.")
         if data.payment_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
             raise HTTPException(422, "Payment date cannot be in the future.")
+        if data.auto_allocate_case_id is not None:
+            if data.allocations:
+                raise HTTPException(422, "Choose automatic or manual allocation, not both.")
+            data = data.model_copy(update={"allocations": cls.case_allocations(db, account_id, client.id, data.auto_allocate_case_id, data.amount)})
         if sum((a.amount for a in data.allocations), ZERO) > data.amount:
             raise HTTPException(422, "Allocations exceed payment amount.")
         if len({(a.fee_agreement_id, a.expense_id) for a in data.allocations}) != len(data.allocations):
@@ -65,7 +69,7 @@ class PaymentService:
         if existing:
             raise HTTPException(409, "Payment request already recorded.")
         cls.validate_allocations(db, account_id, data.client_id, data.allocations)
-        tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations"}))
+        tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations", "auto_allocate_case_id"}))
         db.add(tx)
         try:
             db.flush()
@@ -80,6 +84,39 @@ class PaymentService:
             raise HTTPException(409, "Payment conflicts with an existing record.") from exc
         db.refresh(tx)
         return tx
+
+    @staticmethod
+    def case_allocations(db, account_id, client_id, case_id, amount):
+        """Called under the client lock; fees first, then billable expenses."""
+        from app.schemas.payment import AllocationCreate
+        case = db.query(ClientCase).filter_by(account_id=account_id, client_id=client_id, id=case_id).one_or_none()
+        if case is None:
+            raise HTTPException(404, "Case not found.")
+        if case.is_archived:
+            raise HTTPException(409, "Case is archived.")
+        active = db.query(PaymentTransaction.id).filter_by(account_id=account_id, reversed_at=None)
+        remaining = amount
+        allocations = []
+        for model, field in ((FeeAgreement, "fee_agreement_id"), (ClientExpense, "expense_id")):
+            targets = db.query(model).filter_by(account_id=account_id, client_id=client_id, case_id=case_id)
+            if model is ClientExpense:
+                targets = targets.filter_by(is_billable=True)
+            for target in targets.order_by(model.id):
+                if remaining <= ZERO:
+                    return allocations
+                limit = target.agreed_amount if model is FeeAgreement else target.amount
+                if model is FeeAgreement:
+                    limit += db.query(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=target.id).scalar()
+                    if target.payment_schedule == "hearing_additional":
+                        limit += db.query(func.coalesce(func.sum(PaymentInstallment.amount), 0)).filter_by(account_id=account_id, client_id=client_id, fee_agreement_id=target.id, trigger_type="hearing_additional").scalar()
+                paid = db.query(func.coalesce(func.sum(PaymentAllocation.amount), 0)).filter_by(account_id=account_id, client_id=client_id, **{field: target.id}).filter(PaymentAllocation.transaction_id.in_(active)).scalar()
+                applied = min(remaining, max(ZERO, limit - paid))
+                if applied > ZERO:
+                    if len(allocations) >= 100:
+                        raise HTTPException(422, "Too many outstanding charges for one payment.")
+                    allocations.append(AllocationCreate(amount=applied, **{field: target.id}))
+                    remaining -= applied
+        return allocations
 
     @classmethod
     def create_expense(cls, db, user, data):
