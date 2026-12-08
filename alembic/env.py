@@ -63,6 +63,7 @@ from app.db.base import Base
 from app.models.client import Client, ClientAssignment, ClientCase
 from app.models.document import Document, DocumentShare
 from app.models.document_format_version import DocumentFormatVersion
+from app.models.formatting_job import FormattingJob
 from app.models.google_drive import (
     AudioRecording,
     GoogleDriveConnection,
