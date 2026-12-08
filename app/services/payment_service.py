@@ -57,6 +57,9 @@ class PaymentService:
             raise HTTPException(409,"Restore archived client first.")
         if data.payment_date > datetime.now(ZoneInfo("Asia/Kolkata")).date():
             raise HTTPException(422, "Payment date cannot be in the future.")
+        existing = db.query(PaymentTransaction).filter_by(account_id=account_id, idempotency_key=data.idempotency_key).one_or_none()
+        if existing:
+            raise HTTPException(409, "Payment request already recorded.")
         if data.auto_allocate_case_id is not None:
             if data.allocations:
                 raise HTTPException(422, "Choose automatic or manual allocation, not both.")
@@ -65,9 +68,6 @@ class PaymentService:
             raise HTTPException(422, "Allocations exceed payment amount.")
         if len({(a.fee_agreement_id, a.expense_id) for a in data.allocations}) != len(data.allocations):
             raise HTTPException(422, "Duplicate allocation target.")
-        existing = db.query(PaymentTransaction).filter_by(account_id=account_id, idempotency_key=data.idempotency_key).one_or_none()
-        if existing:
-            raise HTTPException(409, "Payment request already recorded.")
         cls.validate_allocations(db, account_id, data.client_id, data.allocations)
         tx = PaymentTransaction(account_id=account_id, recorded_by=actor, **data.model_dump(exclude={"allocations", "auto_allocate_case_id"}))
         db.add(tx)
