@@ -70,10 +70,12 @@ def list_templates(page: int = Query(1, ge=1, le=100000),
                    template_kind: Literal["primary", "supporting"] | None = None,
                    template_scope: Literal["system", "custom"] | None = None,
                    language_code: str | None = None, include_managed: bool = False,
+                   preferred_case_type: str | None = Query(None, max_length=100),
                    db: Session = Depends(get_db), user: LogsbeeUserContext = Depends(get_current_user)):
     return Service.list_templates(db, user, page=page, page_size=page_size, search=search,
         legal_category=legal_category, case_type=case_type, template_kind=template_kind,
-        template_scope=template_scope, language_code=language_code, include_managed=include_managed)
+        template_scope=template_scope, language_code=language_code, include_managed=include_managed,
+        preferred_case_type=preferred_case_type)
 
 
 @router.get("/default", response_model=TemplateSelectionResponse)

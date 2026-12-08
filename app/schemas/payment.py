@@ -58,6 +58,7 @@ class InitialAdvance(BaseModel):
     notes: str | None = Field(default=None, max_length=5000)
 class PaymentCreate(InitialAdvance):
     client_id: UUID
+    auto_allocate_case_id: UUID | None = None
     allocations: list[AllocationCreate] = Field(default_factory=list, max_length=100)
 
 class CreditAllocate(BaseModel):
@@ -67,5 +68,11 @@ class CreditAllocate(BaseModel):
 
 class InitialPaymentDetails(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    fee: InitialFee
+    fee: InitialFee | None = None
     advance: InitialAdvance | None = None
+
+    @model_validator(mode='after')
+    def require_financial_action(self):
+        if self.fee is None and self.advance is None:
+            raise ValueError('Enter legal fees or an initial payment.')
+        return self

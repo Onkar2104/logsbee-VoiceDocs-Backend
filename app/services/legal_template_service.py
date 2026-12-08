@@ -1,6 +1,6 @@
 """Authorized template discovery and deterministic system selection."""
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.repositories.legal_template_repository import LegalTemplateRepository as Repository
@@ -12,7 +12,8 @@ class LegalTemplateService:
     @classmethod
     def list_templates(cls, db, user, *, page=1, page_size=10, search=None,
                        legal_category=None, case_type=None, template_kind=None,
-                       template_scope=None, language_code=None, include_managed=False):
+                       template_scope=None, language_code=None, include_managed=False,
+                       preferred_case_type=None):
         query = Repository.visible_query(user, include_managed=include_managed)
         if not 1 <= page <= 100000 or not 1 <= page_size <= 100:
             raise HTTPException(422, "Invalid pagination.")
@@ -21,7 +22,10 @@ class LegalTemplateService:
         if search:
             if len(search) > 255:
                 raise HTTPException(422, "Search exceeds maximum length.")
-            query = query.where(LegalTemplate.name.icontains(search.strip(), autoescape=True))
+            term = search.strip()
+            query = query.where(or_(LegalTemplate.name.icontains(term, autoescape=True),
+                                    LegalTemplate.legal_category.icontains(term, autoescape=True),
+                                    LegalTemplate.case_type.icontains(term, autoescape=True)))
         if legal_category:
             query = query.where(LegalTemplate.legal_category == legal_category)
         if case_type:
@@ -42,7 +46,9 @@ class LegalTemplateService:
                 Repository.usable_version_predicate(LegalTemplate.template_scope),
             ).correlate(LegalTemplate).exists())
         total = db.scalar(select(func.count()).select_from(query.subquery()))
-        items = db.scalars(query.order_by(LegalTemplate.created_at.desc(), LegalTemplate.id.desc())
+        ordering = ([case((LegalTemplate.case_type == preferred_case_type, 0), else_=1)]
+                    if preferred_case_type else [])
+        items = db.scalars(query.order_by(*ordering, LegalTemplate.created_at.desc(), LegalTemplate.id.desc())
                            .offset((page - 1) * page_size).limit(page_size)).all()
         pages = (total + page_size - 1) // page_size
         return {"items": items, "pagination": {"page": page, "page_size": page_size,
