@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-loadtest/
 venv/
 ENV/
 env.bak/
