@@ -55,3 +55,49 @@ def test_database_timing(monkeypatch):
             assert 'db_queries;desc="0"' in client.get("/probe").headers["Server-Timing"]
     finally:
         engine.dispose()
+
+
+def test_nested_operation_timing(monkeypatch):
+    from app.core.performance import measure
+    monkeypatch.setenv("PERFORMANCE_TIMING_ENABLED", "true")
+    app = make_app()
+
+    @measure("identity")
+    def lookup():
+        return True
+
+    @measure("auth")
+    def authenticate():
+        return lookup()
+
+    @app.get("/auth-probe")
+    def probe():
+        return {"ok": authenticate()}
+
+    with TestClient(app) as client:
+        response = client.get("/auth-probe")
+        assert response.json() == {"ok": True}
+        timing = response.headers["Server-Timing"]
+        assert 'auth_calls;desc="1"' in timing
+        assert 'identity_calls;desc="1"' in timing
+        assert 'auth_calls;desc="0"' in client.get("/probe").headers["Server-Timing"]
+
+
+def test_failed_operation_timing(monkeypatch):
+    from fastapi import HTTPException
+    from app.core.performance import measure
+    monkeypatch.setenv("PERFORMANCE_TIMING_ENABLED", "true")
+    app = make_app()
+
+    @measure("auth")
+    def reject():
+        raise HTTPException(401, "Rejected")
+
+    @app.get("/reject")
+    def probe():
+        reject()
+
+    with TestClient(app) as client:
+        response = client.get("/reject")
+        assert response.status_code == 401
+        assert 'auth_calls;desc="1"' in response.headers["Server-Timing"]
