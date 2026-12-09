@@ -22,6 +22,9 @@ class LegalTemplate(Base):
         UniqueConstraint("account_id", "template_key", name="uq_account_template_key"),
         Index("ix_template_account_scope_created", "account_id", "template_scope", "created_at", "id"),
         Index("ix_template_category_type_kind", "legal_category", "case_type", "template_kind"),
+        Index("ix_templates_name_trgm", "name", postgresql_using="gin", postgresql_ops={"name": "gin_trgm_ops"}).ddl_if(dialect="postgresql"),
+        Index("ix_templates_category_trgm", "legal_category", postgresql_using="gin", postgresql_ops={"legal_category": "gin_trgm_ops"}).ddl_if(dialect="postgresql"),
+        Index("ix_templates_case_type_trgm", "case_type", postgresql_using="gin", postgresql_ops={"case_type": "gin_trgm_ops"}).ddl_if(dialect="postgresql"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
