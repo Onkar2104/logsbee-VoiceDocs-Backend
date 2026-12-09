@@ -1,5 +1,6 @@
 from collections.abc import Generator
 
+from app.core.performance import install_db_timing
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -10,6 +11,8 @@ engine = create_engine(
     settings.database_url,
     pool_pre_ping=True,
 )
+
+install_db_timing(engine)
 
 SessionLocal = sessionmaker(
     bind=engine,
