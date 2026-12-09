@@ -1,4 +1,5 @@
 from app.core.performance import PerformanceMiddleware
+from app.integrations.logsbee.client import logsbee_client
 import asyncio
 import logging
 
@@ -69,6 +70,11 @@ async def stop_trash_cleanup():
         except asyncio.CancelledError:
             pass
         _trash_purge_task = None
+
+
+@app.on_event("shutdown")
+def close_identity_connections():
+    logsbee_client.close()
 
 
 app.add_middleware(
