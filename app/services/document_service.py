@@ -141,25 +141,53 @@ class DocumentService:
         else:
             raise HTTPException(status_code=400, detail="Scope must be 'my', 'shared', or 'shared_by_me'.")
 
-        from app.services.case_service import CaseService
         from app.services.client_service import ClientService
         from app.services.document_association_service import DocumentAssociationService
-        case_cache = {}
-        def visible_case(identifier):
-            if identifier not in case_cache:
-                try:
-                    case, client = CaseService.get_visible(db, user, identifier)
-                    ClientService.get_visible(db, user, client.id, "clients.view")
-                    case_cache[identifier] = {"case_id": case.id, "case_title": case.case_title,
-                                              "client_id": client.id, "client_name": f"{client.first_name} {client.last_name}".strip()}
-                except HTTPException as exc:
-                    if exc.status_code not in (403, 404):
-                        raise
-                    case_cache[identifier] = None
-            return case_cache[identifier]
+        from app.models.client import Client, ClientCase, ClientAssignment, CaseAssignment
+        from sqlalchemy import exists, or_
 
+        def visible_cases(identifiers):
+            if not identifiers:
+                return {}
+            try:
+                _, _, admin = ClientService.require_permission(user, "cases.view")
+                ClientService.require_permission(user, "clients.view")
+            except HTTPException as exc:
+                if exc.status_code in (403, 404):
+                    return {}
+                raise
+            cases = db.query(ClientCase, Client).join(
+                Client, Client.id == ClientCase.client_id
+            ).filter(
+                ClientCase.account_id == account_id,
+                Client.account_id == account_id,
+                ClientCase.id.in_(identifiers),
+            )
+            if not admin:
+                cases = cases.filter(or_(
+                    exists().where(
+                        ClientAssignment.account_id == account_id,
+                        ClientAssignment.client_id == ClientCase.client_id,
+                        ClientAssignment.user_id == current_user_id,
+                    ),
+                    exists().where(
+                        CaseAssignment.account_id == account_id,
+                        CaseAssignment.client_id == ClientCase.client_id,
+                        CaseAssignment.case_id == ClientCase.id,
+                        CaseAssignment.user_id == current_user_id,
+                    ),
+                ))
+            return {
+                case.id: {"case_id": case.id, "case_title": case.case_title,
+                          "client_id": client.id,
+                          "client_name": f"{client.first_name} {client.last_name}".strip()}
+                for case, client in cases.all()
+            }
+
+        case_cache = {}
         if case_id is not None:
-            if visible_case(case_id) is None:
+            case_cache = visible_cases({case_id})
+            if case_id not in case_cache:
                 raise HTTPException(404, "Case not found.")
             query = query.filter(Document.case_id == case_id)
 
@@ -190,6 +218,27 @@ class DocumentService:
         )
 
         from app.integrations.logsbee.client import logsbee_client
+        document_ids = [document.id for document in documents]
+        case_cache.update(visible_cases({
+            document.case_id for document in documents
+            if document.case_id is not None and document.case_id not in case_cache
+        }))
+        pending_audio_ids = set()
+        shares = {}
+        if document_ids:
+            pending_audio_ids = {
+                row[0] for row in db.query(AudioRecording.document_id).filter(
+                    AudioRecording.document_id.in_(document_ids),
+                    AudioRecording.backup_status != "backed_up",
+                ).distinct().all()
+            }
+            if scope == "shared":
+                shares = {
+                    share.document_id: share for share in db.query(DocumentShare).filter(
+                        DocumentShare.document_id.in_(document_ids),
+                        DocumentShare.shared_with_user_id == current_user_id,
+                    ).all()
+                }
         results = []
         member_cache = {}
         from app.services.content_storage_status import storage_fields
@@ -205,7 +254,7 @@ class DocumentService:
                 "document_type": document.document_type,
                 "backup_status": document.backup_status,
                 "drive_web_view_link": document.drive_web_view_link,
-                "audio_backup_status": "not_backed_up" if db.query(AudioRecording.id).filter(AudioRecording.document_id == document.id, AudioRecording.backup_status != "backed_up").count() else "backed_up",
+                "audio_backup_status": "not_backed_up" if document.id in pending_audio_ids else "backed_up",
                 "owner_user_id": document.owner_user_id,
                 "account_id": document.account_id,
                 "created_at": document.created_at,
@@ -219,9 +268,9 @@ class DocumentService:
                          "document_language": document.document_language,
                          "can_delete": DocumentAssociationService.can_manage(document, user) and not document.is_primary_case_document})
             if document.case_id is not None:
-                item.update(visible_case(document.case_id) or {})
+                item.update(case_cache.get(document.case_id) or {})
             if scope == "shared":
-                share = DocumentRepository.get_share(db, document.id, current_user_id)
+                share = shares.get(document.id)
                 if share:
                     item["shared_by_user_id"] = share.shared_by_user_id
                     sender_id = str(share.shared_by_user_id)
