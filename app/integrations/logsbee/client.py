@@ -1,3 +1,4 @@
+from app.core.performance import measure
 from uuid import UUID
 import httpx
 from fastapi import HTTPException, status
@@ -13,6 +14,7 @@ class LogsbeeClient:
         self.base_url = settings.logsbee_user_api_base_url.rstrip("/")
         self.timeout = settings.logsbee_user_api_timeout_seconds
 
+    @measure("identity")
     def get_current_user(self, access_token: str) -> LogsbeeUserContext:
         try:
             with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
@@ -53,6 +55,7 @@ class LogsbeeClient:
                 detail="Logsbee User Management API is unavailable",
             )
 
+    @measure("identity")
     def get_member_summary(self, access_token: str, user_id) -> dict:
         """Fetch a same-account member identity from Logsbee."""
         try:
@@ -73,6 +76,7 @@ class LogsbeeClient:
         except httpx.RequestError:
             raise HTTPException(status_code=503, detail="Logsbee User Management API is unavailable.")
 
+    @measure("identity")
     def verify_same_account_member(self, access_token: str, user_id) -> None:
         """Ask Logsbee to verify that a target user belongs to the caller's account."""
         try:
@@ -92,6 +96,7 @@ class LogsbeeClient:
         except httpx.RequestError:
             raise HTTPException(status_code=503, detail="Logsbee User Management API is unavailable.")
 
+    @measure("identity")
     def get_reminder_admins(self, account_id=None):
         secret = settings.voicedocs_reminder_service_token
         if len(secret) < 32:
