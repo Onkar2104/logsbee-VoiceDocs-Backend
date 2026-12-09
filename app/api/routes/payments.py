@@ -43,8 +43,12 @@ def history(client_id: UUID | None = None, page: int = Query(1, ge=1), page_size
         q = q.filter_by(client_id=client_id)
     total = q.count()
     rows = q.order_by(PaymentTransaction.payment_date.desc(), PaymentTransaction.id.desc()).offset((page-1)*page_size).limit(page_size).all()
+    # Admin history already requires organization membership; expose only display names.
+    names = dict((row.id, " ".join(filter(None, [row.first_name, row.last_name])))
+                 for row in db.query(Client.id, Client.first_name, Client.last_name)
+                 .filter(Client.account_id == account_id, Client.id.in_({x.client_id for x in rows})).all()) if rows else {}
     allocated = dict(db.query(PaymentAllocation.transaction_id,func.sum(PaymentAllocation.amount)).filter(PaymentAllocation.account_id==account_id,PaymentAllocation.transaction_id.in_([x.id for x in rows])).group_by(PaymentAllocation.transaction_id).all())
-    return {"items": [{"id": x.id, "client_id": x.client_id, "amount": str(x.amount), "available_credit": str(Decimal("0") if x.reversed_at else x.amount-allocated.get(x.id,Decimal("0"))), "payment_date": x.payment_date, "payment_method": x.payment_method, "transaction_reference": x.transaction_reference, "reversed_at": x.reversed_at, "reversed_by": x.reversed_by, "reversal_reason": x.reversal_reason} for x in rows], "pagination": {"page": page, "page_size": page_size, "total_records": total, "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
+    return {"items": [{"id": x.id, "client_id": x.client_id, "client_name": names.get(x.client_id), "amount": str(x.amount), "available_credit": str(Decimal("0") if x.reversed_at else x.amount-allocated.get(x.id,Decimal("0"))), "payment_date": x.payment_date, "payment_method": x.payment_method, "transaction_reference": x.transaction_reference, "reversed_at": x.reversed_at, "reversed_by": x.reversed_by, "reversal_reason": x.reversal_reason} for x in rows], "pagination": {"page": page, "page_size": page_size, "total_records": total, "total_pages": (total+page_size-1)//page_size, "has_next": page*page_size<total, "has_previous": page>1}}
 
 from app.schemas.payment_event import HearingCreate, HearingUpdate
 from app.services.payment_event_service import PaymentEventService
