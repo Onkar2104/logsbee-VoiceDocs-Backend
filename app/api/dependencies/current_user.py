@@ -1,4 +1,7 @@
-from fastapi import Depends, HTTPException, status
+from app.core.performance import measure
+from fastapi import Depends, HTTPException, Request, status
+from app.core.config import settings
+from app.integrations.logsbee.inflight import InFlightIdentityReads
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.integrations.logsbee.client import logsbee_client
@@ -19,5 +22,25 @@ def get_access_token(
     return credentials.credentials
 
 
-def get_current_user(access_token: str = Depends(get_access_token)) -> LogsbeeUserContext:
+_identity_reads = InFlightIdentityReads()
+# Only explicitly reviewed list/summary reads, never mutations or exports.
+_ELIGIBLE_ROUTES = {
+    "list_documents", "list_clients", "all_cases", "get_sharing_summary",
+    "organization_summary",
+}
+
+
+@measure("auth")
+def get_current_user(
+    access_token: str = Depends(get_access_token),
+    request: Request = None,
+) -> LogsbeeUserContext:
+    route = request.scope.get("route") if request is not None else None
+    if (
+        settings.logsbee_identity_read_coalescing_enabled
+        and request is not None
+        and request.method == "GET"
+        and getattr(route, "name", None) in _ELIGIBLE_ROUTES
+    ):
+        return _identity_reads.read(access_token, logsbee_client.get_current_user)
     return logsbee_client.get_current_user(access_token)

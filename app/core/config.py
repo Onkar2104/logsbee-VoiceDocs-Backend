@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     database_url: str
     logsbee_user_api_base_url: str
     logsbee_user_api_timeout_seconds: float
+    logsbee_authorization_context_enabled: bool = False
+    logsbee_identity_read_coalescing_enabled: bool = False
     cors_origins: str
 
     # Server-side document formatting (Gemini free-tier model only)

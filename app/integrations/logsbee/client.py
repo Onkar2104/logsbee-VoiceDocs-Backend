@@ -1,9 +1,17 @@
+from app.core.performance import measure
 from uuid import UUID
 import httpx
+from threading import Lock
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from fastapi import HTTPException, status
 
 from app.core.config import settings
 from app.schemas.logsbee import LogsbeeUserContext
+
+
+class _RejectCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
 
 
 class LogsbeeClient:
@@ -12,14 +20,41 @@ class LogsbeeClient:
     def __init__(self) -> None:
         self.base_url = settings.logsbee_user_api_base_url.rstrip("/")
         self.timeout = settings.logsbee_user_api_timeout_seconds
+        self._lock = Lock()
+        self._client = None
 
+    def _get_client(self) -> httpx.Client:
+        with self._lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=httpx.Timeout(self.timeout, connect=5.0),
+                    limits=httpx.Limits(
+                        max_connections=20,
+                        max_keepalive_connections=10,
+                        keepalive_expiry=30.0,
+                    ),
+                    cookies=CookieJar(policy=_RejectCookies()),
+                    follow_redirects=False,
+                )
+            return self._client
+
+    def close(self) -> None:
+        # Call only after outstanding requests have drained.
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+
+
+    @measure("identity")
     def get_current_user(self, access_token: str) -> LogsbeeUserContext:
         try:
-            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.get(
-                    "/api/users/me",
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
+            response = self._get_client().get(
+                ("/api/users/authorization-context" if settings.logsbee_authorization_context_enabled
+                 else "/api/users/me"),
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
 
             if response.status_code in (401, 403):
                 raise HTTPException(
@@ -53,14 +88,14 @@ class LogsbeeClient:
                 detail="Logsbee User Management API is unavailable",
             )
 
+    @measure("identity")
     def get_member_summary(self, access_token: str, user_id) -> dict:
         """Fetch a same-account member identity from Logsbee."""
         try:
-            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.get(
-                    f"/api/users/membership/{user_id}",
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
+            response = self._get_client().get(
+                f"/api/users/membership/{user_id}",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
             if response.status_code in (401, 403):
                 raise HTTPException(status_code=403, detail="Unable to verify target user access.")
             if response.status_code == 404:
@@ -73,14 +108,14 @@ class LogsbeeClient:
         except httpx.RequestError:
             raise HTTPException(status_code=503, detail="Logsbee User Management API is unavailable.")
 
+    @measure("identity")
     def verify_same_account_member(self, access_token: str, user_id) -> None:
         """Ask Logsbee to verify that a target user belongs to the caller's account."""
         try:
-            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.get(
-                    f"/api/users/membership/{user_id}",
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
+            response = self._get_client().get(
+                f"/api/users/membership/{user_id}",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
             if response.status_code in (401, 403):
                 raise HTTPException(status_code=403, detail="Unable to verify target user's account membership.")
             if response.status_code == 404:
@@ -92,23 +127,23 @@ class LogsbeeClient:
         except httpx.RequestError:
             raise HTTPException(status_code=503, detail="Logsbee User Management API is unavailable.")
 
+    @measure("identity")
     def get_reminder_admins(self, account_id=None):
         secret = settings.voicedocs_reminder_service_token
         if len(secret) < 32:
             raise RuntimeError("Reminder service token is not configured.")
         try:
-            with httpx.Client(base_url=self.base_url, timeout=self.timeout) as client:
-                response = client.get(
-                    "/api/internal/voicedocs/reminder-admins",
-                    params={"account_id": str(account_id)} if account_id else {},
-                    headers={"Authorization": "Bearer " + secret},
-                )
-                response.raise_for_status()
-                rows = response.json()["items"]
-                result = [(UUID(row["account_id"]), UUID(row["user_id"]), row["organization"]) for row in rows]
-                if any(not isinstance(n, str) or not n.strip() or (account_id is not None and a != account_id) for a, _, n in result):
-                    raise ValueError("Invalid reminder identity")
-                return result
+            response = self._get_client().get(
+                "/api/internal/voicedocs/reminder-admins",
+                params={"account_id": str(account_id)} if account_id else {},
+                headers={"Authorization": "Bearer " + secret},
+            )
+            response.raise_for_status()
+            rows = response.json()["items"]
+            result = [(UUID(row["account_id"]), UUID(row["user_id"]), row["organization"]) for row in rows]
+            if any(not isinstance(n, str) or not n.strip() or (account_id is not None and a != account_id) for a, _, n in result):
+                raise ValueError("Invalid reminder identity")
+            return result
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError("Reminder identity verification failed.") from None
 

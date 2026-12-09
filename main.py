@@ -1,3 +1,5 @@
+from app.core.performance import PerformanceMiddleware
+from app.integrations.logsbee.client import logsbee_client
 import asyncio
 import logging
 
@@ -48,6 +50,7 @@ async def _purge_expired_trash_periodically():
 
 
 app = FastAPI(title=settings.app_name, debug=settings.debug, version="0.1.0")
+app.add_middleware(PerformanceMiddleware)
 
 
 @app.on_event("startup")
@@ -69,12 +72,18 @@ async def stop_trash_cleanup():
         _trash_purge_task = None
 
 
+@app.on_event("shutdown")
+def close_identity_connections():
+    logsbee_client.close()
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Server-Timing"],
 )
 
 app.include_router(internal_jobs_router, prefix=settings.api_v1_prefix)

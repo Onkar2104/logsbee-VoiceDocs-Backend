@@ -5,8 +5,12 @@ import uuid
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import make_url
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from pathlib import Path
 
 from app.db.base import Base
 from app.models import LegalTemplate, LegalTemplateVersion, CaseTemplateDetail
@@ -30,6 +34,19 @@ def test_postgresql_ddl_compiles():
         assert str(CreateTable(model.__table__).compile(dialect=postgresql.dialect()))
 
 
+def test_template_trigram_indexes_match_migration():
+    indexes = {index.name: index for index in LegalTemplate.__table__.indexes}
+    for name, column in (
+        ("ix_templates_name_trgm", "name"),
+        ("ix_templates_category_trgm", "legal_category"),
+        ("ix_templates_case_type_trgm", "case_type"),
+    ):
+        index = indexes[name]
+        assert list(index.columns.keys()) == [column]
+        ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+        assert f"USING gin ({column} gin_trgm_ops)" in ddl
+
+
 def test_case_details_composite_foreign_key():
     assert any(
         tuple(fk.column_keys) == ("account_id", "client_id", "case_id")
@@ -51,12 +68,19 @@ def migrated_connection():
     url = os.environ.get("VOICEDOCS_TEMPLATE_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set VOICEDOCS_TEMPLATE_TEST_DATABASE_URL to a dedicated migrated test database")
-    engine = create_engine(url)
+    parsed = make_url(url)
+    if (parsed.drivername != "postgresql+psycopg"
+            or parsed.host not in ("localhost", "127.0.0.1", "::1")
+            or not parsed.database or not parsed.database.endswith("_test") or parsed.query):
+        pytest.fail("Use a dedicated local PostgreSQL *_test database")
+    engine = create_engine(parsed)
     try:
         with engine.connect() as conn:
             transaction = conn.begin()
             try:
-                assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0030_template_query_indexes"
+                config = Config()
+                config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+                assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == ScriptDirectory.from_config(config).get_current_head()
                 yield conn
             finally:
                 transaction.rollback()
@@ -69,7 +93,7 @@ def test_migrated_schema(migrated_connection):
     assert {"legal_templates", "legal_template_versions", "case_template_details"} <= set(inspector.get_table_names())
     assert {"date_of_birth", "address", "occupation", "aadhaar_encrypted", "aadhaar_last_four"} <= {c["name"] for c in inspector.get_columns("clients")}
     assert "uq_documents_primary_case" in {i["name"] for i in inspector.get_indexes("documents")}
-    assert {"ix_template_account_scope_created", "ix_template_category_type_kind"} <= {i["name"] for i in inspector.get_indexes("legal_templates")}
+    assert {"ix_template_account_scope_created", "ix_template_category_type_kind", "ix_templates_name_trgm", "ix_templates_category_trgm", "ix_templates_case_type_trgm"} <= {i["name"] for i in inspector.get_indexes("legal_templates")}
     assert "ix_template_published_language_version" in {i["name"] for i in inspector.get_indexes("legal_template_versions")}
     assert "published_at" in {c["name"] for c in inspector.get_columns("legal_template_versions")}
 
