@@ -1,3 +1,4 @@
+from app.core.performance import measure
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -19,5 +20,6 @@ def get_access_token(
     return credentials.credentials
 
 
+@measure("auth")
 def get_current_user(access_token: str = Depends(get_access_token)) -> LogsbeeUserContext:
     return logsbee_client.get_current_user(access_token)
