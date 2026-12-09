@@ -51,7 +51,8 @@ class LogsbeeClient:
     def get_current_user(self, access_token: str) -> LogsbeeUserContext:
         try:
             response = self._get_client().get(
-                "/api/users/me",
+                ("/api/users/authorization-context" if settings.logsbee_authorization_context_enabled
+                 else "/api/users/me"),
                 headers={"Authorization": f"Bearer {access_token}"},
             )
 
