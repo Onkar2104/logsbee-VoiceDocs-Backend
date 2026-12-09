@@ -1,8 +1,38 @@
 """Opt-in request timing without logging request data."""
 import os
+from contextvars import ContextVar
+from sqlalchemy import event
 from time import perf_counter
 
 from starlette.datastructures import MutableHeaders
+
+
+_metrics = ContextVar("performance_metrics", default=None)
+
+
+def install_db_timing(engine):
+    @event.listens_for(engine, "before_cursor_execute")
+    def before(conn, cursor, statement, parameters, context, executemany):
+        metrics = _metrics.get()
+        if metrics is not None:
+            context._performance_start = perf_counter()
+            metrics["queries"] += 1
+
+    def finish(context):
+        metrics = _metrics.get()
+        started = getattr(context, "_performance_start", None)
+        if metrics is not None and started is not None:
+            metrics["db"] += (perf_counter() - started) * 1000
+            context._performance_start = None
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def after(conn, cursor, statement, parameters, context, executemany):
+        finish(context)
+
+    @event.listens_for(engine, "handle_error")
+    def failed(exception_context):
+        if exception_context.execution_context is not None:
+            finish(exception_context.execution_context)
 
 
 class PerformanceMiddleware:
@@ -15,12 +45,17 @@ class PerformanceMiddleware:
             await self.app(scope, receive, send)
             return
         started = perf_counter()
+        metrics = {"db": 0.0, "queries": 0}
+        token = _metrics.set(metrics)
 
         async def timed_send(message):
             if message["type"] == "http.response.start":
                 elapsed = (perf_counter() - started) * 1000
                 headers = MutableHeaders(scope=message)
-                headers.append("Server-Timing", f"app;dur={elapsed:.2f}")
+                headers.append("Server-Timing", f'app;dur={elapsed:.2f}, db;dur={metrics["db"]:.2f}, db_queries;desc="{metrics["queries"]}"')
             await send(message)
 
-        await self.app(scope, receive, timed_send)
+        try:
+            await self.app(scope, receive, timed_send)
+        finally:
+            _metrics.reset(token)
