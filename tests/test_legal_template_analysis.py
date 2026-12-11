@@ -166,13 +166,32 @@ def test_ai_bounded_attempts(monkeypatch, status, count, expected):
     assert len(calls) == count
 
 
+def test_explicit_case_ai_detection_uses_single_model_attempt(monkeypatch):
+    monkeypatch.setattr(analysis, "settings", SimpleNamespace(
+        gemini_api_key="test", document_ai_timeout_seconds=90,
+        document_ai_fallback_timeout_seconds=25))
+    calls = []
+    monkeypatch.setattr(analysis.httpx, "post", lambda url, **kw: (
+        calls.append(url) or httpx.Response(503, request=httpx.Request("POST", url))))
+    with pytest.raises(HTTPException) as exc:
+        analysis.analyze_template("<p>Name:</p>", "en", single_attempt=True)
+    assert exc.value.status_code == 503
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("alias,canonical", [
     ("details.date_of_marriage", "details.marriage_date"),
     ("details.grounds_for_divorce", "details.divorce_grounds"),
     ("details.divorce_reasons", "details.divorce_grounds"),
+    ("details.case_number", "case.case_number"),
+    ("details.court_name", "case.court_name"),
+    ("details.filing_date", "case.filing_date"),
 ])
 def test_canonical_field_alias(alias, canonical):
-    result = compile_analysis("<p>Fact:</p>", plan("Fact:", key=alias))
+    data = plan("Fact:", key=alias)
+    if canonical == "case.filing_date":
+        data["field_schema"]["fields"][0]["field_type"] = "date"
+    result = compile_analysis("<p>Fact:</p>", data)
     assert result["field_schema"]["fields"][0]["key"] == canonical
     assert "{{" + canonical + "}}" in result["content_html"]
 

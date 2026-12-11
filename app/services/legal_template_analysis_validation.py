@@ -14,6 +14,9 @@ FIELD_ALIASES = {
     "details.date_of_marriage": "details.marriage_date",
     "details.grounds_for_divorce": "details.divorce_grounds",
     "details.divorce_reasons": "details.divorce_grounds",
+    "details.case_number": "case.case_number",
+    "details.court_name": "case.court_name",
+    "details.filing_date": "case.filing_date",
 }
 
 
@@ -76,7 +79,7 @@ def _safe_insertion_offset(text, offset):
     return offset
 
 
-def compile_analysis(html, raw_plan):
+def compile_analysis(html, raw_plan, *, include_insertions=False):
     source = parse_source(html)
     plan = AnalysisPlan.model_validate(raw_plan)
     normalized = {}
@@ -94,6 +97,7 @@ def compile_analysis(html, raw_plan):
         raise ValueError("Sensitive fields are not supported.")
     locations = set()
     edits = {}
+    resolved_insertions = []
     for item in plan.insertions:
         item = item.model_copy(update={"key": FIELD_ALIASES.get(item.key, item.key)})
         if item.key not in fields or item.node >= len(source.nodes):
@@ -103,6 +107,7 @@ def compile_analysis(html, raw_plan):
             raise ValueError("Invalid insertion offset.")
         offset = _safe_insertion_offset(node, item.offset)
         item = item.model_copy(update={"offset": offset})
+        resolved_insertions.append(item.model_dump(mode="json"))
         location = (item.node, offset)
         if location in locations:
             raise ValueError("Overlapping insertion locations.")
@@ -122,4 +127,7 @@ def compile_analysis(html, raw_plan):
     compiled = "".join(rendered)
     schema = plan.field_schema.model_dump(mode="json")
     validate_placeholders(compiled, schema)
-    return {"content_html": compiled, "field_schema": schema}
+    result = {"content_html": compiled, "field_schema": schema}
+    if include_insertions:
+        result["insertions"] = resolved_insertions
+    return result

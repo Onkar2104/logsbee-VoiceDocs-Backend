@@ -1,8 +1,10 @@
 """Declarative field definitions for legal drafting templates."""
 import re
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import StrictInt
 
 FieldType = Literal["text", "textarea", "date", "integer", "decimal", "select", "boolean", "address"]
 PROFILE_FIELDS = {
@@ -66,4 +68,32 @@ class TemplateFieldSchema(BaseModel):
     def validate_unique_keys(self):
         if len({field.key for field in self.fields}) != len(self.fields):
             raise ValueError("Duplicate template field keys")
+        return self
+
+
+class TemplateFieldInsertion(BaseModel):
+    """A reviewed insertion location in a verified text node."""
+    model_config = ConfigDict(extra="forbid")
+    node: StrictInt = Field(ge=0)
+    offset: StrictInt = Field(ge=0)
+    key: str = Field(min_length=1, max_length=150)
+
+
+class TemplateFieldConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: UUID
+    version_id: UUID
+    source_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    field_schema: TemplateFieldSchema
+    insertions: list[TemplateFieldInsertion] = Field(max_length=1000)
+    confirm_no_fields: bool = False
+
+    @model_validator(mode="after")
+    def require_fields_or_explicit_empty_confirmation(self):
+        if not self.field_schema.fields and not self.confirm_no_fields:
+            raise ValueError("Explicit confirmation is required when no fillable fields are configured.")
+        if self.field_schema.fields and self.confirm_no_fields:
+            raise ValueError("No-field confirmation cannot be used with configured fields.")
+        if bool(self.field_schema.fields) != bool(self.insertions):
+            raise ValueError("Each configured field must have an insertion location.")
         return self

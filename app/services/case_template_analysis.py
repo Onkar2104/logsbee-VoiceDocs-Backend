@@ -12,10 +12,14 @@ from app.services.case_service import CaseService
 from app.services.client_service import ClientService
 from app.services.case_template_selection import CaseTemplateSelectionService
 from app.services.legal_case_template_catalog import resolve_case_template
+from app.services.local_template_field_analysis import detect_template_fields
 from app.services.legal_template_analysis import analyze_template
+from app.services.ai_processing_policy import require_ai_processing_enabled
 from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders
 from app.services.template_content_storage import TemplateContentStorage
 from app.services.content_backup_worker import backup_custom_template_after_commit
+from app.services.legal_template_analysis_validation import compile_analysis, parse_source
+from app.schemas.legal_template_fields import TemplateFieldConfirmation
 from sqlalchemy import select
 
 
@@ -104,24 +108,24 @@ class CaseTemplateAnalysis:
                     raise
 
     @classmethod
-    def prepare(cls, db, user, client_id, data):
+    def prepare(cls, db, user, client_id, data, method="local"):
         def load(template_id=None, version_id=None, *, lock=False):
             pinned = data
             if version_id is not None:
                 pinned = data.model_copy(update={"template": data.template.model_copy(
                     update={"template_id": template_id, "version_id": version_id})})
             return cls._load(db, user, client_id, pinned, lock=lock)
-        return cls._prepare(db, user, load)
+        return cls._prepare(db, user, load, user=user, method=method)
 
     @classmethod
-    def prepare_supporting(cls, db, user, case_id, template_id, version_id):
+    def prepare_supporting(cls, db, user, case_id, template_id, version_id, method="local"):
         def load(tid=None, vid=None, *, lock=False):
             return cls._load_supporting(db, user, case_id, tid or template_id,
                                         vid or version_id, lock=lock)
-        return cls._prepare(db, user, load)
+        return cls._prepare(db, user, load, user=user, method=method)
 
     @classmethod
-    def _prepare(cls, db, user, load):
+    def _prepare(cls, db, user, load, *, method="local"):
         """Own transaction boundaries; never call from atomic case creation."""
         try:
             template, version = load()
@@ -129,7 +133,7 @@ class CaseTemplateAnalysis:
             response = {"template_id": template_id, "version_id": version_id}
             if template.template_scope != "custom" or version.activated_at is None:
                 db.rollback()
-                return response
+                return {**response, "status": "ready", "requires_review": False}
             snapshot = cls._snapshot(version)
             language, original, formatted, variant = snapshot
             source = formatted if variant == "formatted" else original
@@ -138,7 +142,7 @@ class CaseTemplateAnalysis:
             digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
             if cls._cached(version, digest):
                 db.rollback()
-                return response
+                return {**response, "status": "completed", "requires_review": False}
             db.rollback()
 
             with cls._analysis_lock(db, version_id):
@@ -150,6 +154,8 @@ class CaseTemplateAnalysis:
                 # to an external provider. Do not infer party roles or silently
                 # complete an empty or partially declared schema.
                 local_result = None
+                if method not in {"local", "ai"}:
+                    raise HTTPException(422, "Unsupported field detection method.")
                 if not cached:
                     try:
                         keys = extract_placeholders(source)
@@ -164,15 +170,49 @@ class CaseTemplateAnalysis:
                         local_result = None
                 db.rollback()
                 if cached:
-                    return response
+                    return {**response, "status": "completed", "requires_review": False}
 
                 if local_result is not None:
                     result = local_result
                 else:
-                    # Only reusable source and language leave the backend.
-                    from app.services.ai_processing_policy import require_ai_processing_enabled
-                    require_ai_processing_enabled(db, user)
-                    result = analyze_template(source, language)
+                    # Detection is local and read-only. Suggestions remain
+                    # uncommitted until a user reviews and configures them.
+                    detection = detect_template_fields(source, language)
+                    if method == "ai":
+                        try:
+                            require_ai_processing_enabled(db, user)
+                            ai_result = analyze_template(source, language, single_attempt=True)
+                            source_parser = parse_source(source)
+                            fields = {field["key"]: field for field in ai_result["field_schema"]["fields"]}
+                            findings = []
+                            for item in ai_result.get("insertions", []):
+                                field = fields.get(item["key"])
+                                if not field:
+                                    continue
+                                text_node = source_parser.nodes[item["node"]]
+                                findings.append({**field, "field_key": item["key"],
+                                                 "field_type": field["field_type"],
+                                                 "confidence": "requires_review",
+                                                 "reason": "ai_suggestion", "node": item["node"],
+                                                 "start": item["offset"], "end": item["offset"],
+                                                 "source_text": text_node,
+                                                 "insertion_offset": item["offset"]})
+                            detection["findings"] = detection["findings"] + findings
+                            detection["detection_method"] = "ai"
+                        except HTTPException:
+                            detection["detection_method"] = "local"
+                            detection["ai_error"] = "AI detection is unavailable. Local suggestions are still ready for review."
+                        except (ValueError, KeyError, TypeError):
+                            detection["detection_method"] = "local"
+                            detection["ai_error"] = "AI detection could not complete. Local suggestions are still ready for review."
+                    else:
+                        detection["detection_method"] = "local"
+                    db.rollback()
+                    return {**response, "status": "review_required",
+                            "requires_review": detection["requires_review"],
+                            "source_hash": detection["source_hash"],
+                            "findings": detection["findings"],
+                            "unresolved": detection["unresolved"]}
                 if result["analysis_content_hash"] != digest:
                     raise ValueError("Analysis hash mismatch.")
                 validate_placeholders(result["content_html"], result["field_schema"])
@@ -190,10 +230,75 @@ class CaseTemplateAnalysis:
                     version.analysis_status = "completed"
                 db.commit()
             backup_custom_template_after_commit(db, version_id)
-            return response
+            return {**response, "status": "completed", "requires_review": False}
         except (ValueError, KeyError, TypeError) as exc:
             db.rollback()
             raise HTTPException(502, "Template field identification failed.") from exc
         except Exception:
             db.rollback()
             raise
+
+    @classmethod
+    def confirm(cls, db, user, client_id, case_data, confirmation: TemplateFieldConfirmation):
+        """Persist a reviewed configuration bound to the verified source digest."""
+        selected = case_data.template
+        if (selected is None or selected.template_id != confirmation.template_id
+                or selected.version_id != confirmation.version_id):
+            raise HTTPException(422, "Template confirmation does not match the selected version.")
+        return cls._confirm_version(db, user, confirmation,
+                                    lambda lock=False: cls._load(db, user, client_id, case_data, lock=lock))
+
+    @classmethod
+    def confirm_supporting(cls, db, user, case_id, confirmation: TemplateFieldConfirmation):
+        return cls._confirm_version(db, user, confirmation,
+                                    lambda lock=False: cls._load_supporting(
+                                        db, user, case_id, confirmation.template_id,
+                                        confirmation.version_id, lock=lock))
+
+    @classmethod
+    def _confirm_version(cls, db, user, confirmation, load):
+        template, version = load()
+        if template.id != confirmation.template_id or version.id != confirmation.version_id:
+            db.rollback()
+            raise HTTPException(409, "Template version changed. Review the current version again.")
+        snapshot = cls._snapshot(version)
+        source = snapshot[2] if snapshot[3] == "formatted" else snapshot[1]
+        if not source or hashlib.sha256(source.encode("utf-8")).hexdigest() != confirmation.source_hash:
+            db.rollback()
+            raise HTTPException(409, "Template source changed. Review the current version again.")
+        db.rollback()
+        with cls._analysis_lock(db, confirmation.version_id):
+            template, version = load(lock=True)
+            if cls._snapshot(version) != snapshot:
+                db.rollback()
+                raise HTTPException(409, "Template source changed. Review the current version again.")
+            if template.template_scope != "custom" or version.activated_at is None:
+                db.rollback()
+                raise HTTPException(409, "This template version cannot be configured.")
+            if cls._cached(version, confirmation.source_hash):
+                db.rollback()
+                return {"template_id": template.id, "version_id": version.id,
+                        "status": "completed", "idempotent": True}
+            schema = confirmation.field_schema.model_dump(mode="json")
+            try:
+                if confirmation.confirm_no_fields:
+                    validate_placeholders(source, schema)
+                    result = {"content_html": source, "field_schema": schema}
+                else:
+                    result = compile_analysis(source, {
+                        "field_schema": schema,
+                        "insertions": [item.model_dump(mode="json") for item in confirmation.insertions],
+                    })
+            except (ValueError, TypeError) as exc:
+                db.rollback()
+                raise HTTPException(422, "Field configuration or insertion location is invalid.") from exc
+            TemplateContentStorage.reopen_for_write(db, template, version)
+            version.content_html = result["content_html"]
+            version.field_schema = result["field_schema"]
+            version.analysis_content_hash = confirmation.source_hash
+            version.analyzed_at = utc_now()
+            version.analysis_status = "completed"
+            db.commit()
+        backup_custom_template_after_commit(db, confirmation.version_id)
+        return {"template_id": confirmation.template_id, "version_id": confirmation.version_id,
+                "status": "completed", "idempotent": False}

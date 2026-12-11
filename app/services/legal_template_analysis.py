@@ -103,7 +103,7 @@ RESPONSE_SCHEMA = {
 }
 
 
-def analyze_template(html: str, language: str):
+def analyze_template(html: str, language: str, *, single_attempt: bool = False):
     try:
         source = parse_source(html)
         language = normalize_language(language)
@@ -156,6 +156,10 @@ def analyze_template(html: str, language: str):
         ("gemini-3.6-flash", fallback_timeout),
         (GEMINI_MODEL, fallback_timeout),
     )
+    if single_attempt:
+        # Case preparation is user initiated and optional: keep recovery local
+        # instead of waiting through sequential model retries.
+        attempts = ((GEMINI_MODEL, fallback_timeout),)
     last_status = 502
     for index, (model, request_timeout) in enumerate(attempts):
         started_at = time.monotonic()
@@ -166,7 +170,7 @@ def analyze_template(html: str, language: str):
                 json=payload, timeout=request_timeout)
             response.raise_for_status()
             raw = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
-            result = compile_analysis(html, raw)
+            result = compile_analysis(html, raw, include_insertions=True)
             logger.info("Template analysis completed (model=%s, attempt=%s, elapsed_ms=%s)",
                         model, index + 1, int((time.monotonic() - started_at) * 1000))
             return {**result, "analysis_content_hash": hashlib.sha256(html.encode("utf-8")).hexdigest()}
