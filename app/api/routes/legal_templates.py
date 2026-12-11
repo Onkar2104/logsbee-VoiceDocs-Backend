@@ -201,7 +201,9 @@ def format_template(template_id: UUID, data: TemplateFormatRequest,
         raise HTTPException(409, "Archived templates cannot be formatted.")
     # Release the read transaction before the external formatting request.
     db.rollback()
-    return {"formatted_content_html": format_template_content(data.original_content_html)}
+    formatted, local_fallback = format_template_content(data.original_content_html)
+    return {"formatted_content_html": formatted,
+            "formatting_method": "local" if local_fallback else "ai"}
 
 
 @router.post("/{template_id}/versions/{version_id}/revision", response_model=TemplateVersionResponse, status_code=201)

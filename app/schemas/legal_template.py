@@ -136,6 +136,7 @@ class TemplateFormatRequest(TemplateRequest):
 
 class TemplateFormatResponse(BaseModel):
     formatted_content_html: str
+    formatting_method: Literal["ai", "local"] = "ai"
 
 
 class TemplateWorkspaceResult(BaseModel):

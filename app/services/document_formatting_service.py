@@ -518,10 +518,11 @@ class DocumentFormattingService:
         # All rendered text comes from the trusted original, never the model.
         lines = [line.strip() for line in source.splitlines() if line.strip()]
         roles = {"title", "heading", "paragraph"}
-        valid = isinstance(plan, dict) and isinstance(plan.get("layout"), list)
+        valid = isinstance(plan, dict) and set(plan) == {"layout"} and isinstance(plan.get("layout"), list)
         items = plan["layout"] if valid else []
         valid = valid and len(items) == len(lines) and all(
-            isinstance(item, dict) and type(item.get("index")) is int
+            isinstance(item, dict) and set(item) == {"index", "role"}
+            and type(item.get("index")) is int
             and item["index"] == i and isinstance(item.get("role"), str)
             and item["role"] in roles
             and (item["role"] != "title" or i == 0)
@@ -599,7 +600,7 @@ class DocumentFormattingService:
         if len(source) > MAX_SOURCE_CHARACTERS:
             raise HTTPException(status_code=413, detail=f"Please format documents up to {MAX_SOURCE_CHARACTERS:,} characters at a time.")
         if not settings.gemini_api_key:
-            if template_improvement and legal_context and not drafting_mode and document_mode == "format":
+            if template_improvement and not drafting_mode and document_mode == "format":
                 return cls._template_source_fallback(source)
             raise HTTPException(status_code=503, detail="Document formatting is not configured yet.")
         if document_mode not in {"format", "draft"}:
@@ -778,7 +779,7 @@ class DocumentFormattingService:
                 "thinkingConfig": {"thinkingLevel": "low"},
             },
         }
-        if template_improvement and legal_context:
+        if template_improvement:
             # Do not ask the provider to regenerate sensitive legal wording.
             # Avoid the contradictory generic legal drafting instructions.
             lines = [line.strip() for line in source.splitlines() if line.strip()]
@@ -827,6 +828,8 @@ class DocumentFormattingService:
             last_transient_response = None
             last_timeout_error = None
             primary_failure_status = None
+            provider_attempt_count = 0
+            provider_elapsed_ms = 0
 
             model_attempts = [(GEMINI_MODEL, primary_timeout, 2)]
             model_attempts.extend(
@@ -846,6 +849,7 @@ class DocumentFormattingService:
 
                 for attempt in range(max_attempts):
                     started_at = time.monotonic()
+                    provider_attempt_count += 1
                     try:
                         candidate_response = httpx.post(
                             model_url,
@@ -870,6 +874,7 @@ class DocumentFormattingService:
                         continue
 
                     elapsed_ms = int((time.monotonic() - started_at) * 1000)
+                    provider_elapsed_ms = elapsed_ms
                     if candidate_response.status_code == 429:
                         _log_gemini_rate_limit(candidate_response, model)
                         raise HTTPException(
@@ -928,7 +933,7 @@ class DocumentFormattingService:
             raw = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(raw)
         except HTTPException as exc:
-            if template_improvement and legal_context and exc.status_code in (429, 502, 503):
+            if template_improvement and exc.status_code in (429, 502, 503):
                 logger.warning("Template improvement provider unavailable; preserving source layout")
                 return cls._template_source_fallback(source)
             raise
@@ -941,14 +946,30 @@ class DocumentFormattingService:
                 type(exc).__name__,
                 status_code,
             )
-            if template_improvement and legal_context:
+            if template_improvement:
                 logger.warning("Template improvement response unavailable; preserving source layout")
                 return cls._template_source_fallback(source)
             if status_code == 503:
                 raise HTTPException(status_code=503, detail="AI formatting is temporarily unavailable. Please try again in a moment.") from exc
             raise HTTPException(status_code=502, detail="Document formatting is temporarily unavailable. Please try again.") from exc
-        if template_improvement and legal_context:
-            return cls._template_layout_result(source, parsed)
+        if template_improvement:
+            structured, html = cls._template_layout_result(source, parsed)
+            candidate = data.get("candidates", [{}])[0]
+            usage = data.get("usageMetadata") or {}
+            logger.info(
+                "Gemini template layout completed (model=%s, provider_ms=%s, finish_reason=%s, input_chars=%s, input_blocks=%s, output_chars=%s, prompt_tokens=%s, output_tokens=%s, attempts=%s, validation=%s)",
+                response_model,
+                provider_elapsed_ms,
+                candidate.get("finishReason"),
+                len(source),
+                len([line for line in source.splitlines() if line.strip()]),
+                len(raw),
+                usage.get("promptTokenCount"),
+                usage.get("candidatesTokenCount"),
+                provider_attempt_count,
+                "accepted" if not structured.get("formatting_fallback") else "invalid_layout_fallback",
+            )
+            return structured, html
         try:
             structured = cls._validate_result(
                 parsed,
@@ -1013,7 +1034,7 @@ class DocumentFormattingService:
                     "Legal formatting correction attempt failed validation or provider request (exception_type=%s)",
                     type(retry_error).__name__,
                 )
-                if template_improvement and legal_context:
+                if template_improvement:
                     logger.warning("Template improvement validation failed; preserving source layout")
                     return cls._template_source_fallback(source)
                 # Last-resort safe output: retain every original segment in
@@ -1042,7 +1063,7 @@ class DocumentFormattingService:
                     validation_error.detail,
                 )
 
-        if template_improvement and legal_context:
+        if template_improvement:
             html = cls._to_html(structured)
             _, visible = sanitize_editor_html(html)
             if " ".join(visible.split()) != " ".join(source.split()):

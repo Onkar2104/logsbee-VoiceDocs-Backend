@@ -13,7 +13,7 @@ SOURCE = "विवाह विच्छेदासाठी अर्ज\nअ
 
 def test_layout_plan_uses_original_text_not_provider_text():
     plan = {"layout": [
-        {"index": 0, "role": "title", "text": "invented"},
+        {"index": 0, "role": "title"},
         {"index": 1, "role": "heading"},
         {"index": 2, "role": "paragraph"},
     ]}
@@ -35,6 +35,18 @@ def test_invalid_layout_falls_back_without_losing_source(plan):
     assert service.sanitize_editor_html(html)[1] == SOURCE
 
 
+def test_unknown_layout_fields_are_rejected():
+    plan = {"layout": [
+        {"index": 0, "role": "title", "text": "untrusted"},
+        {"index": 1, "role": "paragraph"},
+        {"index": 2, "role": "paragraph"},
+    ]}
+    structured, html = Formatter._template_layout_result(SOURCE, plan)
+    assert structured["formatting_fallback"]
+    assert "untrusted" not in html
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+
+
 def test_provider_success_returns_classified_layout(monkeypatch):
     monkeypatch.setattr(service.settings, "gemini_api_key", "test-key")
     plan = {"layout": [{"index": i, "role": "paragraph"} for i in range(3)]}
@@ -48,8 +60,28 @@ def test_provider_success_returns_classified_layout(monkeypatch):
     assert "layout" in post.call_args.kwargs["json"]["generationConfig"]["responseSchema"]["properties"]
 
 
+def test_template_improvement_without_legal_context_uses_layout_instructions(monkeypatch):
+    monkeypatch.setattr(service.settings, "gemini_api_key", "test-key")
+    plan = {"layout": [{"index": i, "role": "paragraph"} for i in range(3)]}
+    response = httpx.Response(200, request=httpx.Request("POST", "https://example.test"),
+        json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(plan)}]}}],
+              "usageMetadata": {"promptTokenCount": 40, "candidatesTokenCount": 10}})
+    post = Mock(return_value=response)
+    monkeypatch.setattr(service.httpx, "post", post)
+
+    structured, html = Formatter.format_transcript(SOURCE, template_improvement=True)
+
+    assert not structured["formatting_fallback"]
+    assert service.sanitize_editor_html(html)[1] == SOURCE
+    payload = post.call_args.kwargs["json"]
+    assert "layout" in payload["generationConfig"]["responseSchema"]["properties"]
+    assert "Never return source text" in payload["systemInstruction"]["parts"][0]["text"]
+    assert "complete, coherent document" not in payload["systemInstruction"]["parts"][0]["text"]
+
+
 @pytest.mark.parametrize("failure", ["503", "timeout", "malformed"])
-def test_provider_failure_uses_local_layout(monkeypatch, failure):
+@pytest.mark.parametrize("with_legal_context", [False, True])
+def test_provider_failure_uses_local_layout(monkeypatch, failure, with_legal_context):
     monkeypatch.setattr(service.settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(service.time, "sleep", Mock())
     request = httpx.Request("POST", "https://example.test")
@@ -60,7 +92,8 @@ def test_provider_failure_uses_local_layout(monkeypatch, failure):
     else:
         post = Mock(return_value=httpx.Response(200, request=request, json={}))
     monkeypatch.setattr(service.httpx, "post", post)
-    structured, html = Formatter.format_transcript(SOURCE, legal_context=CONTEXT, template_improvement=True)
+    kwargs = {"legal_context": CONTEXT} if with_legal_context else {}
+    structured, html = Formatter.format_transcript(SOURCE, template_improvement=True, **kwargs)
     assert structured["formatting_fallback"]
     assert service.sanitize_editor_html(html)[1] == SOURCE
 
