@@ -5,12 +5,14 @@
 
 ## Repository and branch state
 
-| Repository | Path | Branch | Latest implementation commit before this handover |
+| Repository | Path | Branch | Baseline HEAD immediately before the 2026-12-12 continuation |
 |---|---|---|---|
 | Backend (`logsbee-VoiceDocs-Backend`) | `D:\Work\Logsbee\logsbee-VoiceDocs-Backend` | `feature/local-template-field-identification` | `bfa69de` — Add local field identification development handover (implementation before continuation work) |
 | Frontend (`logsbee-VoiceDocs-Frontend`, app under `voicedocs`) | `D:\Work\Logsbee\logsbee-VoiceDocs-Frontend` | `feature/local-template-field-identification` | `6b00c84` — Add local template field review to case flows |
 
-Backend feature work also includes `5fcdebb` (review workflow), `a088f58` (reuse validated declared fields), and `7fecbef` (authenticated user passed to consent check). The frontend feature branch was based on compatible performance work at `975bf75852055d2b4ec937f6878ec19701e44d6d`. The handover document itself is committed after the above backend implementation HEAD; see `git log` for its commit. Do not merge these branches into `main` or modify the performance branch.
+Latest implementation commits before this handover update: backend `6d78f631bcb1366eb8f50a96fe61c351174a2edd` (`Complete local template field review integration`) and frontend `c8147da3f74982f4f649e3332278999477d1f6bb` (`Add reusable field review to template editor`). The backend branch will have a later documentation-only commit for this handover file.
+
+Backend feature work also includes `5fcdebb` (review workflow), `a088f58` (reuse validated declared fields), and `7fecbef` (authenticated user passed to consent check). The frontend feature branch was based on compatible performance work at `975bf75852055d2b4ec937f6878ec19701e44d6d`. Do not merge these branches into `main` or modify the performance branch.
 
 The project is DocsBee (formerly VoiceDocs), a legal document/case management product for Indian legal professionals. Backend stack: FastAPI, SQLAlchemy, PostgreSQL, Alembic. Frontend: React, Vite, Tiptap. A separate `logsbee-user` service provides identity/organization functions. Local ports in the original project brief: identity 8000, backend 8080, frontend 5173.
 
