@@ -1,5 +1,7 @@
 """Coverage and safety checks for deterministic local field suggestions."""
+from html import escape
 import pytest
+import re
 from pathlib import Path
 from uuid import uuid4
 from pydantic import ValidationError
@@ -50,6 +52,58 @@ def test_labeled_underscore_blank_is_recognized_after_complete_label():
     item = result["findings"][0]
     assert item["field_key"] == "details.full_name"
     assert item["source_text"][:item["end"]] == "5. Name:"
+    assert item["remove_end"] > item["remove_start"]
+
+
+def test_confirmation_replaces_only_a_valid_blank_marker():
+    html = "<p>Name: ________</p>"
+    result = detect_template_fields(html)
+    field_schema = {"schema_version": 1, "fields": [{
+        "key": "details.full_name", "label": "Name", "field_type": "text",
+        "required": False, "sensitive": False,
+    }]}
+    finding = result["findings"][0]
+    parsed_confirmation = TemplateFieldConfirmation.model_validate({
+        "template_id": uuid4(), "version_id": uuid4(), "source_hash": result["source_hash"],
+        "field_schema": field_schema, "insertions": [{
+            "node": finding["node"], "offset": finding["end"], "key": finding["field_key"],
+            "remove_start": finding["remove_start"], "remove_end": finding["remove_end"],
+        }],
+    })
+    assert parsed_confirmation.insertions[0].remove_start == finding["remove_start"]
+    compiled = compile_analysis(html, {"field_schema": field_schema, "insertions": [{
+        "node": finding["node"], "offset": finding["end"], "key": finding["field_key"],
+        "remove_start": finding["remove_start"], "remove_end": finding["remove_end"],
+    }]})
+    assert compiled["content_html"] == "<p>Name: {{details.full_name}}</p>"
+    with pytest.raises(ValueError):
+        compile_analysis(html, {"field_schema": field_schema, "insertions": [{
+            "node": 0, "offset": finding["end"], "key": finding["field_key"],
+            "remove_start": 0, "remove_end": 3,
+        }]})
+
+
+def test_bracketed_hint_is_recognized_only_when_mapping_is_unambiguous():
+    result = detect_template_fields("<p>[Court name]</p>")
+    assert result["findings"][0]["field_key"] == "case.court_name"
+    assert result["findings"][0]["reason"] == "bracketed_field_hint"
+
+
+def test_unicode_numbering_fullwidth_punctuation_and_mixed_languages():
+    html = ("<p>\u0967. \u0928\u094d\u092f\u093e\u092f\u093e\u0932\u092f \u0915\u093e \u0928\u093e\u092e\uff1a ______</p>"
+            "<p>Marriage date: ....</p>")
+    result = detect_template_fields(html, "mr")
+    assert [item["field_key"] for item in result["findings"]] == [
+        "case.court_name", "details.marriage_date",
+    ]
+    assert result["source_unchanged"]
+
+
+def test_populated_devanagari_date_and_bracketed_citation_are_not_fields():
+    html = "<p>Date: \u0967\u0968/\u0966\u096a/\u0968\u0966\u0968\u096a; Section [498A IPC].</p>"
+    result = detect_template_fields(html, "hi")
+    assert result["findings"] == []
+    assert result["unresolved"] == []
 
 
 def test_multiple_labeled_blanks_in_one_paragraph_keep_separate_locations():
@@ -79,6 +133,10 @@ def test_registry_and_real_catalog_coverage_are_extensible():
     assert FIELD_REGISTRY
     pairs = {(item["legal_category"], item["case_type"]) for item in templates}
     assert len(pairs) == 51
+    assert len({item["legal_category"] for item in templates}) == 16
+    assert len(templates) == 298
+    assert sum(item["template_kind"] == "primary" for item in templates) == 51
+    assert sum(item["template_kind"] == "supporting" for item in templates) == 247
     schema_keys = {field["key"] for item in templates for field in item["field_schema"]["fields"]}
     assert schema_keys.issubset(FIELD_REGISTRY)
     catalog_pairs = {f"{item['legal_category']}:{item['case_type']}" for item in templates}
@@ -92,6 +150,36 @@ def test_registry_and_real_catalog_coverage_are_extensible():
         result = detect_template_fields("<p>Name:</p>", "en", category, case_type)
         assert result["findings"][0]["field_key"] == "details.full_name"
         assert all(key in FIELD_REGISTRY for key in result["catalog_field_keys"])
+
+
+@pytest.mark.parametrize("draft", collect_drafts(), ids=lambda draft: draft["template_key"])
+def test_every_system_template_schema_and_unfilled_fixture_has_real_coverage(draft):
+    """Exercise every shipped template's own labels and keys, not just catalog IDs."""
+    from app.schemas.legal_template_fields import TemplateFieldSchema
+    from app.services.legal_template_placeholders import validate_placeholders
+
+    schema = TemplateFieldSchema.model_validate(draft["field_schema"])
+    assert schema.fields
+    validate_placeholders(draft["content_html"], schema.model_dump(mode="json"))
+    labels = {field.key: field.label for field in schema.fields}
+    placeholder_block = re.compile(r"<h2>(?P<label>.*?)</h2>\s*<p>\{\{(?P<key>[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}\}</p>")
+
+    def make_unfilled(match):
+        key = match.group("key")
+        assert key in labels, (draft["template_key"], key)
+        return f"<p>{escape(labels[key])}: ______</p>"
+
+    fixture_html, replaced = placeholder_block.subn(make_unfilled, draft["content_html"])
+    assert replaced >= len(schema.fields), draft["template_key"]
+    result = detect_template_fields(fixture_html, "en", draft["legal_category"], draft["case_type"])
+    recognized_keys = {item["field_key"] for item in result["findings"]}
+    recognized = len(set(labels) & recognized_keys)
+    unresolved_labels = {item["label"] for item in result["unresolved"]}
+    unresolved = sum(field.key not in recognized_keys and field.label in unresolved_labels
+                     for field in schema.fields)
+    assert unresolved_labels.issubset(set(labels.values()))
+    assert recognized + unresolved >= len(schema.fields)
+    assert recognized > 0, f"No declared field label recognized for {draft['template_key']}"
 
 
 def test_ai_failure_does_not_modify_or_complete_local_analysis():

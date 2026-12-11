@@ -1,6 +1,7 @@
 """Compile AI-proposed insertions without accepting AI-generated HTML."""
 from html import escape
 from html.parser import HTMLParser
+import re
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -25,6 +26,8 @@ class Insertion(BaseModel):
     node: StrictInt = Field(ge=0)
     offset: StrictInt = Field(ge=0)
     key: str = Field(max_length=150)
+    remove_start: StrictInt | None = Field(default=None, ge=0)
+    remove_end: StrictInt | None = Field(default=None, ge=0)
 
 
 class AnalysisPlan(BaseModel):
@@ -96,6 +99,7 @@ def compile_analysis(html, raw_plan, *, include_insertions=False):
     if any(f.sensitive for f in fields.values()):
         raise ValueError("Sensitive fields are not supported.")
     locations = set()
+    replacement_ranges = {}
     edits = {}
     resolved_insertions = []
     for item in plan.insertions:
@@ -106,6 +110,18 @@ def compile_analysis(html, raw_plan, *, include_insertions=False):
         if item.offset > len(node):
             raise ValueError("Invalid insertion offset.")
         offset = _safe_insertion_offset(node, item.offset)
+        remove_start, remove_end = item.remove_start, item.remove_end
+        if (remove_start is None) != (remove_end is None):
+            raise ValueError("Both blank replacement offsets are required.")
+        if remove_start is not None:
+            if (remove_end < remove_start or remove_end > len(node) or offset > remove_start
+                    or not re.fullmatch(r"\s*(?:_{3,}|\.{4,}|…{2,}|\u2026{2,})\s*",
+                                        node[remove_start:remove_end])):
+                raise ValueError("Replacement range is not a supported blank marker.")
+            ranges = replacement_ranges.setdefault(item.node, [])
+            if any(remove_start < end and start < remove_end for start, end in ranges):
+                raise ValueError("Overlapping blank replacement ranges.")
+            ranges.append((remove_start, remove_end))
         item = item.model_copy(update={"offset": offset})
         resolved_insertions.append(item.model_dump(mode="json"))
         location = (item.node, offset)
@@ -113,13 +129,23 @@ def compile_analysis(html, raw_plan, *, include_insertions=False):
             raise ValueError("Overlapping insertion locations.")
         locations.add(location)
         edits.setdefault(item.node, []).append(item)
+    for node_index, items in edits.items():
+        ranges = replacement_ranges.get(node_index, [])
+        for item in items:
+            if any(start <= item.offset < end
+                   and not (item.remove_start == start and item.offset == start)
+                   for start, end in ranges):
+                raise ValueError("Insertion overlaps a blank replacement range.")
     rendered = []
     for part in source.parts:
         if isinstance(part, str):
             rendered.append(part)
             continue
         value = source.nodes[part]
-        for item in sorted(edits.get(part, []), key=lambda x: x.offset, reverse=True):
+        for item in sorted(edits.get(part, []), key=lambda x: x.remove_start if x.remove_start is not None else x.offset,
+                           reverse=True):
+            if item.remove_start is not None:
+                value = value[:item.remove_start] + value[item.remove_end:]
             left = "" if item.offset == 0 or value[item.offset - 1].isspace() else " "
             right = "" if item.offset == len(value) or value[item.offset].isspace() else " "
             value = value[:item.offset] + left + "{{" + item.key + "}}" + right + value[item.offset:]

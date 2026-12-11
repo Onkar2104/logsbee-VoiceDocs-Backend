@@ -14,9 +14,27 @@ from app.services.legal_template_placeholders import validate_placeholders
 from app.services.template_content_storage import TemplateContentStorage
 from app.services.content_backup_worker import backup_custom_template_after_commit
 from app.services.ai_processing_policy import require_ai_processing_enabled
+from app.schemas.legal_template_fields import TemplateFieldSchema
 
 
 class WorkspaceAnalysis:
+    @staticmethod
+    def get_editable_draft(db, user, template_id, version_id):
+        template = Repository.get_managed(db, user, template_id)
+        version = db.scalar(select(LegalTemplateVersion).where(
+            LegalTemplateVersion.template_id == template.id,
+            LegalTemplateVersion.id == version_id,
+        ))
+        if version is None:
+            raise HTTPException(404, "Template version not found.")
+        if (template.template_scope != "custom" or template.status == "archived"
+                or version.content_expired_at is not None):
+            raise HTTPException(409, "Template workspace draft is not editable.")
+        if (version.activated_at is not None or version.published_at is not None
+                or version.review_status != "draft" or version.original_content_html is None):
+            raise HTTPException(409, "Create or open an editable template draft first.")
+        return template, version
+
     @staticmethod
     def _load(db, user, template_id, version_id, *, allow_activated=False):
         template = Repository.get_managed(db, user, template_id, lock=True)
@@ -41,9 +59,17 @@ class WorkspaceAnalysis:
                 version.formatted_content_html, version.active_content_variant)
 
     @classmethod
-    def save_and_activate(cls, db, user, template_id, **draft):
+    def save_and_activate(cls, db, user, template_id, *, confirm_no_fields=False, **draft):
         """Save reusable content without contacting the AI provider."""
         try:
+            field_schema = draft.get("field_schema")
+            if field_schema is not None:
+                schema = TemplateFieldSchema.model_validate(field_schema)
+                if not schema.fields and not confirm_no_fields:
+                    raise HTTPException(422, "Explicit confirmation is required when no fields are configured.")
+                if schema.fields and confirm_no_fields:
+                    raise HTTPException(422, "No-fields confirmation cannot include configured fields.")
+                draft["field_schema"] = schema.model_dump(mode="json")
             version = LegalTemplateWorkspace.save_draft(db, user, template_id, **draft)
             version_id = version.id
             activated = LegalTemplateActivation.activate(db, user, template_id, version_id)

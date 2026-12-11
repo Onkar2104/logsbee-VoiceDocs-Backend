@@ -115,14 +115,14 @@ class CaseTemplateAnalysis:
                 pinned = data.model_copy(update={"template": data.template.model_copy(
                     update={"template_id": template_id, "version_id": version_id})})
             return cls._load(db, user, client_id, pinned, lock=lock)
-        return cls._prepare(db, user, load, user=user, method=method)
+        return cls._prepare(db, user, load, method=method)
 
     @classmethod
     def prepare_supporting(cls, db, user, case_id, template_id, version_id, method="local"):
         def load(tid=None, vid=None, *, lock=False):
             return cls._load_supporting(db, user, case_id, tid or template_id,
                                         vid or version_id, lock=lock)
-        return cls._prepare(db, user, load, user=user, method=method)
+        return cls._prepare(db, user, load, method=method)
 
     @classmethod
     def _prepare(cls, db, user, load, *, method="local"):
@@ -212,8 +212,13 @@ class CaseTemplateAnalysis:
                     return {**response, "status": "review_required",
                             "requires_review": detection["requires_review"],
                             "source_hash": detection["source_hash"],
+                            "language": detection["language"],
                             "findings": detection["findings"],
-                            "unresolved": detection["unresolved"]}
+                            "unresolved": detection["unresolved"],
+                            "catalog_field_keys": detection["catalog_field_keys"],
+                            "source_nodes": detection["source_nodes"],
+                            "detection_method": detection["detection_method"],
+                            **({"ai_error": detection["ai_error"]} if detection.get("ai_error") else {})}
                 if result["analysis_content_hash"] != digest:
                     raise ValueError("Analysis hash mismatch.")
                 validate_placeholders(result["content_html"], result["field_schema"])
@@ -276,10 +281,6 @@ class CaseTemplateAnalysis:
             if template.template_scope != "custom" or version.activated_at is None:
                 db.rollback()
                 raise HTTPException(409, "This template version cannot be configured.")
-            if cls._cached(version, confirmation.source_hash):
-                db.rollback()
-                return {"template_id": template.id, "version_id": version.id,
-                        "status": "completed", "idempotent": True}
             schema = confirmation.field_schema.model_dump(mode="json")
             try:
                 if confirmation.confirm_no_fields:
@@ -293,6 +294,14 @@ class CaseTemplateAnalysis:
             except (ValueError, TypeError) as exc:
                 db.rollback()
                 raise HTTPException(422, "Field configuration or insertion location is invalid.") from exc
+            if cls._cached(version, confirmation.source_hash):
+                if (version.field_schema != result["field_schema"]
+                        or version.content_html != result["content_html"]):
+                    db.rollback()
+                    raise HTTPException(409, "Completed template field configuration is immutable.")
+                db.rollback()
+                return {"template_id": template.id, "version_id": version.id,
+                        "status": "completed", "idempotent": True}
             TemplateContentStorage.reopen_for_write(db, template, version)
             version.content_html = result["content_html"]
             version.field_schema = result["field_schema"]

@@ -1,4 +1,5 @@
 """Store reusable workspace drafts independently of ordinary documents."""
+import hashlib
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -9,6 +10,8 @@ from app.repositories.legal_template_repository import LegalTemplateRepository a
 from app.services.legal_template_analysis_validation import parse_source
 from app.services.legal_template_languages import normalize_language
 from app.services.template_content_storage import TemplateContentStorage
+from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders
+from app.schemas.legal_template_fields import TemplateFieldSchema
 from app.models.client import utc_now
 
 
@@ -16,16 +19,25 @@ class LegalTemplateWorkspace:
     @staticmethod
     def save_draft(db, user, template_id, *, language_code, original_content_html,
                    formatted_content_html=None, active_content_variant="original",
-                   version_id=None):
+                   version_id=None, field_schema=None):
         """Caller owns commit/rollback. Never modify an activated or reviewed version."""
         template = Repository.get_managed(db, user, template_id, lock=True)
         if template.status == "archived":
             raise HTTPException(409, "Archived templates cannot be edited.")
         try:
             language = normalize_language(language_code)
-            parse_source(original_content_html)
-            if formatted_content_html is not None:
-                parse_source(formatted_content_html)
+            if field_schema is not None:
+                field_schema = TemplateFieldSchema.model_validate(field_schema).model_dump(mode="json")
+            for candidate in (original_content_html, formatted_content_html):
+                if candidate is None:
+                    continue
+                if field_schema is None:
+                    parse_source(candidate)
+                else:
+                    keys = set(extract_placeholders(candidate))
+                    declared = {field["key"] for field in field_schema["fields"]}
+                    if keys - declared:
+                        raise ValueError("Undeclared template field.")
             if active_content_variant not in ("original", "formatted"):
                 raise ValueError("Invalid content variant.")
             if active_content_variant == "formatted" and formatted_content_html is None:
@@ -65,10 +77,22 @@ class LegalTemplateWorkspace:
         version.active_content_variant = active_content_variant
         version.content_html = (formatted_content_html if active_content_variant == "formatted"
                                 else original_content_html)
-        version.field_schema = {"schema_version": 1, "fields": []}
-        version.analysis_status = "pending"
-        version.analysis_content_hash = None
-        version.analyzed_at = None
+        if field_schema is None:
+            version.field_schema = {"schema_version": 1, "fields": []}
+            version.analysis_status = "pending"
+            version.analysis_content_hash = None
+            version.analyzed_at = None
+        else:
+            active_content = (formatted_content_html if active_content_variant == "formatted"
+                              else original_content_html)
+            try:
+                validate_placeholders(active_content, field_schema)
+            except ValueError as exc:
+                raise HTTPException(422, "Confirmed template fields do not match the active content.") from exc
+            version.field_schema = field_schema
+            version.analysis_status = "completed"
+            version.analysis_content_hash = hashlib.sha256(active_content.encode("utf-8")).hexdigest()
+            version.analyzed_at = utc_now()
         version.reviewed_by = None
         version.reviewed_at = None
         version.review_notes = None
@@ -107,11 +131,21 @@ class LegalTemplateWorkspace:
           .with_for_update().execution_options(populate_existing=True))
         if existing is not None:
             raise HTTPException(409, "An editable revision already exists for this language. Open it in version history.")
+        source_schema = None
+        active_source = source_content.get("content_html")
+        if (source.analysis_status == "completed" and source.analysis_content_hash
+                == hashlib.sha256(active_source.encode("utf-8")).hexdigest()):
+            try:
+                validate_placeholders(active_source, source.field_schema)
+                source_schema = source.field_schema
+            except ValueError:
+                source_schema = None
         revision = cls.save_draft(
             db, user, template_id, language_code=source.language_code,
             original_content_html=source_content["original_content_html"],
             formatted_content_html=source_content["formatted_content_html"],
             active_content_variant=source.active_content_variant,
+            field_schema=source_schema,
         )
         # A revision initially contains the exact same content as its source.
         # Reuse the source's verified Drive object when available. The normal

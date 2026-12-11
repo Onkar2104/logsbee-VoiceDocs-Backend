@@ -92,6 +92,18 @@ def seed(pg, *, age=1, backed=False):
     return rid, owner
 
 
+def test_case_template_preparation_lock_rejects_concurrent_session(pg):
+    """A second worker cannot prepare/confirm the same template version concurrently."""
+    from fastapi import HTTPException
+    from app.services.case_template_analysis import CaseTemplateAnalysis
+
+    version_id = uuid4()
+    with Session(pg) as first, Session(pg) as second:
+        with CaseTemplateAnalysis._analysis_lock(first, version_id):
+            with pytest.raises(HTTPException) as exc:
+                with CaseTemplateAnalysis._analysis_lock(second, version_id):
+                    pass
+            assert exc.value.status_code == 409
 def test_edit_committed_by_second_session_rejects_stale_backup(pg, monkeypatch):
     rid, owner = seed(pg)
     payload = {"schema_version": 1, "content": "original", "template_values_snapshot": None}

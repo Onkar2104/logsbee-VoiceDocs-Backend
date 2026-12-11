@@ -1,13 +1,13 @@
 # DocsBee Local Field Identification — Development Handover
 
-**Prepared:** 2026-12-11
+**Prepared:** 2026-12-12
 **Purpose:** transfer the current state to a new Codex session. This is a status and continuation guide, not a claim that every original requirement is complete.
 
 ## Repository and branch state
 
 | Repository | Path | Branch | Latest implementation commit before this handover |
 |---|---|---|---|
-| Backend (`logsbee-VoiceDocs-Backend`) | `D:\Work\Logsbee\logsbee-VoiceDocs-Backend` | `feature/local-template-field-identification` | `45ab7d6` — Build canonical registry from template schemas |
+| Backend (`logsbee-VoiceDocs-Backend`) | `D:\Work\Logsbee\logsbee-VoiceDocs-Backend` | `feature/local-template-field-identification` | `bfa69de` — Add local field identification development handover (implementation before continuation work) |
 | Frontend (`logsbee-VoiceDocs-Frontend`, app under `voicedocs`) | `D:\Work\Logsbee\logsbee-VoiceDocs-Frontend` | `feature/local-template-field-identification` | `6b00c84` — Add local template field review to case flows |
 
 Backend feature work also includes `5fcdebb` (review workflow), `a088f58` (reuse validated declared fields), and `7fecbef` (authenticated user passed to consent check). The frontend feature branch was based on compatible performance work at `975bf75852055d2b4ec937f6878ec19701e44d6d`. The handover document itself is committed after the above backend implementation HEAD; see `git log` for its commit. Do not merge these branches into `main` or modify the performance branch.
@@ -36,10 +36,10 @@ Phase status against the approved sequence:
 | F — primary and supporting template case flows | Implemented in backend and case wizard. |
 | G — manual field configuration UI | Implemented in shared review panel: add/edit/remove, mapping/type/required/insertion review and explicit no-fields confirmation. |
 | H — optional AI and recovery | Existing consent enforced; explicit AI path is optional and has a single attempt/fallback. Exercise failure modes further. |
-| I — reusable template editor integration | **Not completed.** Existing case flows use the review UI; reusable template authoring/editor still needs assessment and likely integration. |
-| J — performance | Existing request-local optimizations preserved; detector microbenchmark recorded. No live Drive or full request benchmark. |
-| K — security/regression | Unit and frontend suites reported passing. PostgreSQL tests were skipped because dedicated test URLs were not configured; no full end-to-end/manual/browser/Drive tests. |
-| L — report | Coverage report and this handover exist. |
+| I — reusable template editor integration | Implemented during the 2026-12-12 continuation: custom draft editor uses shared review UI and dedicated local detect/compile endpoints; confirmed schema is persisted on the existing workspace save/activate path. Browser workflow has not been manually exercised. |
+| J — performance | Request-local optimizations preserved. Catalog-based detector benchmarks recorded in `LOCAL_FIELD_IDENTIFICATION.md`; no live HTTP/Drive/database endpoint benchmark because backend was not running and test DB credentials were unavailable. |
+| K — security/regression | Local editor endpoints recheck managed-template/editable-draft permission; confirmation compiles server-side and save validates placeholders/schema/digest. Full backend and frontend automated suites pass as reported in the continuation summary. PostgreSQL tests and browser/e2e/Drive flows remain unverified. |
+| L — report | Coverage and workflow docs updated; this handover should be amended with the final commit/test results before completion. |
 
 ## Implemented architecture
 
@@ -111,16 +111,27 @@ The field detector microbenchmark in the feature note used a synthetic 484-chara
 
 ## Tests and PostgreSQL integration
 
-Reported backend full suite: **672 passed, 15 skipped, 3 subtests passed** (~16.28 s). PostgreSQL-backed tests were skipped because the required dedicated URLs were not configured. Reported frontend: **34 tests passed**, lint passed, Vite production build passed with a large-chunk (>500 kB) warning. The changed formatting selector test enforces no consent checkbox reintroduction. These are prior-run results, not rerun by preparing this handover. No live browser, full e2e, live Drive, live AI, or PostgreSQL integration run is claimed.
+Continuation verification (2026-12-12): **987 backend tests passed, 16 skipped, 3 subtests passed** (18.96 s); **35 frontend tests passed**; ESLint passed; Vite build passed with the existing large-chunk warning. Focused field/workspace tests: **367 passed**. The 16 backend skips are opt-in DB tests because test URLs are unset. No browser, full case-creation DB e2e, live Drive, live AI or PostgreSQL integration run is claimed.
 
-Backend integration files: `tests/test_legal_template_foundation.py` uses `VOICEDOCS_TEMPLATE_TEST_DATABASE_URL`; `tests/test_postgres_storage_concurrency.py` uses `VOICEDOCS_TEST_DATABASE_URL`. They require a dedicated local PostgreSQL test database whose name ends in `_test`, a `postgresql+psycopg` URL on localhost/loopback, no URL query parameters, a migrated current schema, permission to create isolated schemas, and `pg_trgm` where unavailable. Never point this at production or a shared non-test DB. The local `.env` may contain `DEBUG=release`, invalid for Pydantic bool parsing; override it. Use the project venv. From backend repo PowerShell:
+Backend integration files: `tests/test_legal_template_foundation.py` uses `VOICEDOCS_TEMPLATE_TEST_DATABASE_URL`; `tests/test_postgres_storage_concurrency.py` uses `VOICEDOCS_TEST_DATABASE_URL`. Both URLs require separate dedicated local databases ending in `_test`, driver `postgresql+psycopg`, localhost/loopback, and no URL query options. The foundation test requires current Alembic head. The storage test creates and drops a UUID-named isolated schema; its role needs schema creation permission and `pg_trgm` installation/visibility.
+
+**Current environment blocker:** PostgreSQL 17 is running and accepts connections on localhost:5432, but both test URL variables are unset. Non-interactive `psql` failed with `fe_sendauth: no password was supplied`; no database names or data were inspected. Ports 8080 and 5173 are not listening. Ask a local PostgreSQL administrator to create dedicated test resources in pgAdmin or an authenticated `psql` prompt; never reuse a development or production database:
+
+```sql
+CREATE ROLE docsbee_test_user LOGIN;
+CREATE DATABASE docsbee_template_test OWNER docsbee_test_user;
+CREATE DATABASE docsbee_storage_test OWNER docsbee_test_user;
+```
+
+Set a local test password for the role in the administration UI. From backend repo PowerShell, substitute its URL-encoded credentials:
 
 ```powershell
 $env:DEBUG = "false"
-$testDbUrl = "postgresql+psycopg://USER:PASSWORD@localhost:5432/docsbee_test"
-$env:DATABASE_URL = $testDbUrl
-$env:VOICEDOCS_TEMPLATE_TEST_DATABASE_URL = $testDbUrl
-$env:VOICEDOCS_TEST_DATABASE_URL = $testDbUrl
+$templateTestUrl = "postgresql+psycopg://docsbee_test_user:PASSWORD@localhost:5432/docsbee_template_test"
+$storageTestUrl = "postgresql+psycopg://docsbee_test_user:PASSWORD@localhost:5432/docsbee_storage_test"
+$env:DATABASE_URL = $templateTestUrl
+$env:VOICEDOCS_TEMPLATE_TEST_DATABASE_URL = $templateTestUrl
+$env:VOICEDOCS_TEST_DATABASE_URL = $storageTestUrl
 $pytestBase = Join-Path "D:\Work\Logsbee\pytest-tmp" ("pg-template-tests-" + [guid]::NewGuid().ToString("N"))
 & .\.venv\Scripts\python.exe -m alembic upgrade head
 if ($LASTEXITCODE -ne 0) { throw "Alembic migration failed; integration tests not started." }
@@ -131,30 +142,29 @@ if ($LASTEXITCODE -ne 0) { throw "PostgreSQL integration tests failed." }
 Remove-Item Env:DATABASE_URL, Env:VOICEDOCS_TEMPLATE_TEST_DATABASE_URL, Env:VOICEDOCS_TEST_DATABASE_URL, Env:DEBUG
 ```
 
-Replace credentials with the dedicated local test DB values. Migrate only that DB. The explicit basetemp avoids pytest trying to create files in the restricted user temp directory. If setup fails, report the precise prerequisite; do not silently call the DB tests passed.
+Alembic migrates only `docsbee_template_test`; the storage suite connects only to `docsbee_storage_test` and manages a temporary isolated schema. The explicit basetemp avoids pytest scanning the restricted user temp directory. If setup fails, report the exact prerequisite; do not silently call DB tests passed.
 
 ## Known limitations / issues to investigate
 
-1. Reusable template editor/authoring integration (phase I) is outstanding.
-2. Recognition is conservative and pattern-driven. Registry/catalog workflow breadth is not per-template accuracy. English schema labels dominate; multilingual aliases need systematic review across all 51 case types.
-3. The generated report describes alias/rule availability but current category/case `catalog_field_keys` are not necessarily used to constrain/rank every finding. Verify and improve relevance without dropping manual access to valid fields.
-4. Coverage tests are not comprehensive per template; add representative positive and negative source fixtures and checks that new catalog entries cannot silently lack workflow/recognition coverage.
-5. Review payload truncation (300 nodes, 500 chars per node), first nonempty insertion behavior and repeated insertions at the same node/offset need tests and a safe UX for long/complex templates.
-6. Audit confirmation idempotency: verify that replaying the same source digest with a different schema cannot be treated as equivalent without comparison. Add tests before changing persistence behavior.
-7. PostgreSQL integration, browser/manual responsive/theme, primary+supporting end-to-end, AI timeout/rate-limit/disabled flows, concurrent confirmation, live storage/Drive fallback and full authorization matrix were not run in the reported verification.
-8. Vite build has a chunk-size warning; no claim of frontend bundle optimization.
+1. Template editor integration is implemented at API/UI level, but a manual browser workflow and full save/activation verification remain outstanding.
+2. Recognition is conservative and pattern-driven. Schema-label coverage is measured, not general document accuracy. English schema labels dominate; native-language examples need systematic review across all 51 case types.
+3. `catalog_field_keys` are returned for review context but are not yet used to constrain/rank every finding. Improve relevance without hiding valid manual options.
+4. Per-template source-derived fixtures cover schema labels and all declared keys; there is not a distinct real native-language sample for every category/case type.
+5. Review payload truncation (300 nodes, 500 chars per node), manual first-nonempty-node insertion defaults, long/complex templates, and repeated insertion points need browser and boundary tests.
+6. Matching/idempotency unit tests cover stale digests and schema-different replay. PostgreSQL concurrency, rollback, organization isolation and full confirmation persistence remain unverified here.
+7. PostgreSQL-backed template foundation/storage tests and complete case-creation/supporting-template/document-generation e2e were not run because dedicated DB credentials are unavailable and local API services were not started.
+8. Vite build warns about `html2pdf.js` at 935 kB. It is already dynamically imported for PDF export and lazy, so further splitting is not warranted as part of this feature; the 429 kB shared formatting-related chunk is below the warning threshold. No unrelated bundle change was made.
 9. Complex/unsupported HTML must remain intact and manual; do not broaden parsing by weakening sanitizer.
 
 ## Recommended continuation sequence
 
-1. Verify both branches, clean state, latest commits and these three documentation files; read route/schema/service/UI code rather than relying only on this summary.
-2. Run existing backend/frontend suites if environment permits; configure dedicated local PostgreSQL and run the exact integration command above.
-3. Add targeted tests for stale/replayed confirmation, truncation/offset boundaries, multi-blank and repeated insertion handling, HTML/Unicode preservation, consent denial/failure recovery, permissions/isolation and supporting-template flows.
-4. Complete reusable template editor assessment/integration, reusing existing field review logic and avoiding a second detector implementation. Keep formatting separate.
-5. Improve per-case contextual ranking/aliases and catalog drift validation. Expand English/Hindi/Marathi and mixed-language positive/negative fixtures; report gaps honestly.
-6. Verify primary and supporting workflows end to end, including preservation of wizard state, themes/mobile, existing completed templates and version immutability.
-7. Measure detector separately from warm case preparation; use opt-in `Server-Timing` to confirm no redundant content downloads/hydration. Preserve cache scope/bounds.
-8. Run full backend regression, PostgreSQL integrations, frontend tests/lint/build; document any skipped checks. Commit only feature work to the two existing feature branches. Do not merge to `main`.
+1. Verify branch and commit state; read route/schema/service/UI code and the three linked feature documents.
+2. Configure the two dedicated local test databases above and run Alembic plus both PostgreSQL integration suites.
+3. Manually exercise custom template editor detect/review/confirm/save/activation and verify active and historical versions; then exercise primary and supporting case flows through document generation.
+4. Expand native Hindi/Marathi/mixed-language real-content examples and contextual ranking. Keep ambiguous roles unresolved and preserve manual access.
+5. Add DB-backed confirmation/concurrency/rollback/org-isolation tests and finish manual responsive/theme/error-state verification.
+6. Measure warmed HTTP prepare/confirm through opt-in `Server-Timing`, including SQL, Drive, hydration and AI-call counts. Preserve cache scope/bounds.
+7. Re-run full backend, PostgreSQL, frontend tests/lint/build and document skips. Keep changes on the two feature branches; do not merge to `main`.
 
 ## Acceptance criteria for feature completion
 

@@ -77,6 +77,14 @@ class TemplateFieldInsertion(BaseModel):
     node: StrictInt = Field(ge=0)
     offset: StrictInt = Field(ge=0)
     key: str = Field(min_length=1, max_length=150)
+    remove_start: StrictInt | None = Field(default=None, ge=0)
+    remove_end: StrictInt | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_replacement_range_pair(self):
+        if (self.remove_start is None) != (self.remove_end is None):
+            raise ValueError("Both blank replacement offsets must be provided together.")
+        return self
 
 
 class TemplateFieldConfirmation(BaseModel):

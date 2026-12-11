@@ -76,6 +76,10 @@ _KNOWN_BLANK = re.compile(
     rf"(?<![\w])(?P<label>{_alias_expression})(?![\w])(?P<colon>\s*[:\uFF1A])\s*(?P<blank>_{{3,}}|\.{{4,}}|\u2026{{2,}})",
     re.IGNORECASE,
 )
+_BRACKETED_HINT = re.compile(
+    rf"(?<![\w])(?:\[|\()\s*(?P<label>{_alias_expression})\s*(?P<close>\]|\))",
+    re.IGNORECASE,
+)
 _ANY_BLANK = re.compile(r"_{3,}|\.{4,}|\u2026{2,}")
 _SIGNATURE_LABEL = re.compile(
     r"\b(signature|sign here|witness signature|\u0938\u094d\u0935\u093e\u0915\u094d\u0937\u0930\u0940|\u0939\u0938\u094d\u0924\u093e\u0915\u094d\u0937\u0930)\b",
@@ -90,7 +94,7 @@ def _label_match(text: str):
         return None
     # Only recognize a line ending in a colon, with an empty value after it.
     match = re.fullmatch(
-        r"\s*(?:\d+[.)]\s*)?(.{1,120}?)\s*[:：]\s*(?:_{3,}|\.{4,}|…{2,})?\s*",
+        r"\s*(?:\d+[.)]\s*)?(.{1,120}?)\s*[:：]\s*(?P<blank>_{3,}|\.{4,}|…{2,})?\s*",
         cleaned)
     if not match:
         return None
@@ -99,15 +103,21 @@ def _label_match(text: str):
     found = _ALIAS_INDEX.get(normalized, [])
     if len(found) == 1:
         key, field_type = found[0]
+        blank_match = re.search(r"_{3,}|\.{4,}|…{2,}", text)
         insertion_offset = len(text) if not re.search(r"[:：]\s*(?:_{3,}|\.{4,}|…{2,})\s*$", cleaned) else max(text.rfind(":"), text.rfind("：")) + 1
         return {"field_key": key, "field_type": field_type, "label": label,
                 "confidence": "high", "reason": "recognized_empty_label",
-                "insertion_offset": insertion_offset}
+                "insertion_offset": insertion_offset,
+                "remove_start": insertion_offset if blank_match else None,
+                "remove_end": blank_match.end() if blank_match else None}
     # An explicit blank remains visible even when its legal meaning is unknown.
     insertion_offset = len(text) if not re.search(r"[:：]\s*(?:_{3,}|\.{4,}|…{2,})\s*$", cleaned) else max(text.rfind(":"), text.rfind("：")) + 1
+    blank_match = re.search(r"_{3,}|\.{4,}|…{2,}", text)
     return {"field_key": None, "field_type": "text", "label": label,
             "confidence": "unidentified", "reason": "unmapped_empty_label",
-            "insertion_offset": insertion_offset}
+            "insertion_offset": insertion_offset,
+            "remove_start": insertion_offset if blank_match else None,
+            "remove_end": blank_match.end() if blank_match else None}
 
 
 def _inline_label_candidates(text: str):
@@ -125,9 +135,26 @@ def _inline_label_candidates(text: str):
             "field_key": key, "field_type": field_type,
             "label": match.group("label").strip(), "confidence": "high",
             "reason": "recognized_labeled_blank", "insertion_offset": match.end("colon"),
-            "_blank": (match.start("blank"), match.end("blank")),
+            "remove_start": match.end("colon"), "remove_end": match.end("blank"),
+            "_order": match.start("blank"),
         })
         covered.append((match.start("blank"), match.end("blank")))
+    for match in _BRACKETED_HINT.finditer(text):
+        found = _ALIAS_INDEX.get(_normalize(match.group("label")), [])
+        if len(found) > 1:
+            continue
+        key, field_type = found[0] if found else (None, "text")
+        blank = re.match(r"\s*(?P<blank>_{3,}|\.{4,}|…{2,})", text[match.end():])
+        start = match.end() if blank else None
+        end = match.end() + blank.end("blank") if blank else None
+        if start is not None:
+            covered.append((start, end))
+        candidates.append({
+            "field_key": key, "field_type": field_type, "label": match.group("label").strip(),
+            "confidence": "high" if key else "unidentified", "reason": "bracketed_field_hint",
+            "insertion_offset": match.end(), "remove_start": start, "remove_end": end,
+            "_order": match.start(),
+        })
     for blank in _ANY_BLANK.finditer(text):
         if any(start <= blank.start() < end for start, end in covered):
             continue
@@ -143,11 +170,12 @@ def _inline_label_candidates(text: str):
         candidates.append({
             "field_key": None, "field_type": "text", "label": label,
             "confidence": "unidentified", "reason": "unmapped_labeled_blank",
-            "insertion_offset": colon + 1, "_blank": (blank.start(), blank.end()),
+            "insertion_offset": colon + 1, "remove_start": colon + 1,
+            "remove_end": blank.end(), "_order": blank.start(),
         })
-    candidates.sort(key=lambda item: item["_blank"][0])
+    candidates.sort(key=lambda item: item["_order"])
     for candidate in candidates:
-        candidate.pop("_blank")
+        candidate.pop("_order")
     return candidates
 
 

@@ -158,6 +158,15 @@ def test_workspace_schema_rejects_extra_fields():
         TemplateWorkspaceSave(original_content_html=SOURCE, activated=True)
 
 
+def test_workspace_save_requires_explicit_no_field_acknowledgement():
+    empty = {"schema_version": 1, "fields": []}
+    with pytest.raises(ValueError):
+        TemplateWorkspaceSave(original_content_html=SOURCE, field_schema=empty)
+    saved = TemplateWorkspaceSave(original_content_html=SOURCE, field_schema=empty,
+                                  confirm_no_fields=True)
+    assert saved.confirm_no_fields is True
+
+
 def test_revision_copies_source_without_mutating_active_version(monkeypatch):
     template = SimpleNamespace(id=uuid4(), status="published", template_scope="custom", created_by=uuid4())
     monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
@@ -175,9 +184,9 @@ def test_revision_copies_source_without_mutating_active_version(monkeypatch):
     assert revision.formatted_content_html == source.formatted_content_html
     assert revision.active_content_variant == "formatted"
     assert revision.language_code == source.language_code
-    assert revision.analysis_status == "pending"
+    assert revision.analysis_status == "completed"
     assert revision.activated_at is None
-    assert revision.analysis_content_hash is None
+    assert revision.analysis_content_hash == hashlib.sha256(b"<h1>Name:</h1>").hexdigest()
     assert vars(source) == before
     assert template.status == "published"
     assert Repository.is_usable_version(SimpleNamespace(template_scope="custom"), source)
@@ -307,6 +316,27 @@ def test_workspace_save_and_analysis_only_adds_template_version(monkeypatch, var
     analysis.analyze_template.assert_called_once_with(selected, "en")
 
 
+def test_workspace_save_preserves_explicitly_confirmed_field_schema(monkeypatch):
+    template = SimpleNamespace(id=uuid4(), status="draft", template_scope="custom", created_by=uuid4())
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    db = Mock()
+    db.scalar.return_value = None
+    schema = {"schema_version": 1, "fields": [{
+        "key": "details.full_name", "label": "Name", "field_type": "text",
+        "required": False, "sensitive": False,
+    }]}
+    source = "<p>Name: {{details.full_name}}</p>"
+    version = LegalTemplateWorkspace.save_draft(
+        db, None, template.id, language_code="en", original_content_html=source,
+        field_schema=schema)
+    assert version.field_schema["fields"][0]["key"] == schema["fields"][0]["key"]
+    assert version.analysis_status == "completed"
+    assert version.analysis_content_hash == hashlib.sha256(source.encode()).hexdigest()
+    assert version.analyzed_at is not None
+    assert version.content_html == source
+    assert template.status == "draft"
+
+
 @pytest.mark.parametrize("variant", ["original", "formatted"])
 def test_save_and_activate_never_calls_ai(monkeypatch, variant):
     template = SimpleNamespace(id=uuid4(), status="draft", template_scope="custom", created_by=uuid4())
@@ -338,6 +368,18 @@ def test_save_and_activate_never_calls_ai(monkeypatch, variant):
     db.add.assert_called_once()
     db.commit.assert_called_once()
     db.rollback.assert_not_called()
+
+
+def test_workspace_service_rejects_empty_schema_without_explicit_ack(monkeypatch):
+    monkeypatch.setattr(LegalTemplateWorkspace, "save_draft",
+                        Mock(side_effect=AssertionError("must reject before persistence")))
+    db = Mock()
+    with pytest.raises(HTTPException) as exc:
+        WorkspaceAnalysis.save_and_activate(
+            db, None, uuid4(), language_code="en", original_content_html=SOURCE,
+            field_schema={"schema_version": 1, "fields": []})
+    assert exc.value.status_code == 422
+    db.rollback.assert_called_once()
 
 
 @pytest.mark.parametrize("status", [403, 404, 409])
