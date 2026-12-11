@@ -5,11 +5,13 @@ import secrets
 
 from fastapi import HTTPException
 
+from app.core.performance import measure
 from app.services.google_drive_service import GoogleDriveService, DRIVE_API, UPLOAD_API
 
 
 class DriveContentStorage:
     @staticmethod
+    @measure("drive_upload")
     def upload(db, owner_id, resource_id, payload, *, folder_id=None):
         connection = GoogleDriveService.connection(db, str(owner_id))
         if connection is None:
@@ -64,6 +66,7 @@ class DriveContentStorage:
         return {"file_id": remote["id"], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
 
     @staticmethod
+    @measure("drive_download")
     def download(db, owner_id, file_id, expected_sha256):
         connection = GoogleDriveService.connection(db, str(owner_id))
         if connection is None:
