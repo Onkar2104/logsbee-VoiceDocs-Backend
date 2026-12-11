@@ -5,6 +5,8 @@ source text and never assigns an ambiguous party to the selected client.
 """
 from hashlib import sha256
 from html.parser import HTMLParser
+import json
+from pathlib import Path
 import re
 import unicodedata
 
@@ -24,7 +26,7 @@ FIELD_REGISTRY = {
     "details.father_name": ("text", ("father name", "father's name", "वडिलांचे नाव", "पित्याचे नाम", "पिता का नाम")),
     "details.mother_name": ("text", ("mother name", "mother's name", "आईचे नाव", "माता का नाम")),
     "details.spouse_name": ("text", ("spouse name", "husband name", "wife name", "पतीचे नाव", "पत्नीचे नाव", "पति का नाम", "पत्नी का नाम")),
-    "details.respondent_full_name": ("text", ("respondent name", "defendant name", "प्रतिवादीचे नाव", "प्रतिवादी का नाम")),
+    "details.respondent_full_name": ("text", ("defendant name", "प्रतिवादीचे नाव", "प्रतिवादी का नाम")),
     "details.applicant_full_name": ("text", ("applicant name", "petitioner name", "plaintiff name", "अर्जदाराचे नाव", "याचिकाकर्त्याचे नाव", "आवेदक का नाम", "याचिकाकर्ता का नाम")),
     "details.witness_name": ("text", ("witness name", "साक्षीदाराचे नाव", "गवाह का नाम")),
     "details.address": ("address", ("address", "पत्ता", "पता")),
@@ -46,10 +48,25 @@ FIELD_REGISTRY = {
     "details.divorce_grounds": ("textarea", ("grounds for divorce", "grounds of divorce", "घटस्फोटाची कारणे", "तलाक के आधार")),
 }
 
+# Generated from the actual system template field schemas. A catalog test
+# verifies that every current schema key and case type appears in this resource.
+_CATALOG_PATH = Path(__file__).parents[1] / "resources" / "legal_templates" / "v1" / "canonical_fields.json"
+_CATALOG = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
+CATALOG_FIELD_KEYS = {key: set(value) for key, value in _CATALOG["case_types"].items()}
+for _field in _CATALOG["fields"]:
+    _key, _field_type = _field["key"], _field["field_type"]
+    _existing = FIELD_REGISTRY.get(_key)
+    if _existing is None:
+        FIELD_REGISTRY[_key] = (_field_type, tuple(_field["aliases"]))
+    elif _existing[0] == _field_type:
+        FIELD_REGISTRY[_key] = (_field_type, tuple(dict.fromkeys((*_existing[1], *_field["aliases"]))))
+
 _ALIAS_INDEX = {}
 for _key, (_type, _aliases) in FIELD_REGISTRY.items():
     for _alias in _aliases:
-        _ALIAS_INDEX.setdefault(_normalize(_alias), []).append((_key, _type))
+        _values = _ALIAS_INDEX.setdefault(_normalize(_alias), [])
+        if (_key, _type) not in _values:
+            _values.append((_key, _type))
 
 _alias_expression = "|".join(
     re.escape(alias).replace(r"\ ", r"\s+")
@@ -134,7 +151,9 @@ def _inline_label_candidates(text: str):
     return candidates
 
 
-def detect_template_fields(content_html: str, language: str = "en") -> dict:
+def detect_template_fields(content_html: str, language: str = "en",
+                           legal_category: str | None = None,
+                           case_type: str | None = None) -> dict:
     """Return review candidates and unresolved blanks without changing source."""
     language = normalize_language(language)
     source = parse_source(content_html)
@@ -171,6 +190,8 @@ def detect_template_fields(content_html: str, language: str = "en") -> dict:
                                "source_text": text})
     return {"source_hash": sha256(content_html.encode("utf-8")).hexdigest(),
             "language": language, "findings": findings, "unresolved": unresolved,
+            "catalog_field_keys": sorted(CATALOG_FIELD_KEYS.get(
+                f"{legal_category}:{case_type}", set())),
             "source_nodes": [{"node": i, "text": text[:500], "length": len(text)}
                              for i, text in enumerate(source.nodes[:300])],
             # Even an empty result needs an explicit user decision.

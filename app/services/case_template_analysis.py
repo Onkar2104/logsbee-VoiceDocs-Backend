@@ -177,7 +177,8 @@ class CaseTemplateAnalysis:
                 else:
                     # Detection is local and read-only. Suggestions remain
                     # uncommitted until a user reviews and configures them.
-                    detection = detect_template_fields(source, language)
+                    detection = detect_template_fields(
+                        source, language, template.legal_category, template.case_type)
                     if method == "ai":
                         try:
                             require_ai_processing_enabled(db, user)

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 from pydantic import ValidationError
 
-from app.services.local_template_field_analysis import FIELD_REGISTRY, detect_template_fields
+from app.services.local_template_field_analysis import CATALOG_FIELD_KEYS, FIELD_REGISTRY, detect_template_fields
 from app.services.legal_template_seed import collect_drafts
 from app.schemas.legal_template_fields import TemplateFieldConfirmation
 from app.services.legal_template_analysis_validation import compile_analysis
@@ -62,6 +62,11 @@ def test_multiple_labeled_blanks_in_one_paragraph_keep_separate_locations():
     assert len({item["end"] for item in result["findings"]}) == 2
 
 
+def test_system_template_schema_label_is_a_canonical_alias():
+    result = detect_template_fields("<p>Client name:</p>", "en")
+    assert result["findings"][0]["field_key"] == "client.full_name"
+
+
 def test_unicode_and_inline_html_source_are_preserved():
     html = "<p><strong>नाव:</strong></p><ol start=\"3\"><li><p>माहिती</p></li></ol>"
     result = detect_template_fields(html, "mr")
@@ -74,14 +79,19 @@ def test_registry_and_real_catalog_coverage_are_extensible():
     assert FIELD_REGISTRY
     pairs = {(item["legal_category"], item["case_type"]) for item in templates}
     assert len(pairs) == 51
-    assert all(key.startswith(("details.", "case.")) for key in FIELD_REGISTRY)
+    schema_keys = {field["key"] for item in templates for field in item["field_schema"]["fields"]}
+    assert schema_keys.issubset(FIELD_REGISTRY)
+    catalog_pairs = {f"{item['legal_category']}:{item['case_type']}" for item in templates}
+    assert catalog_pairs == set(CATALOG_FIELD_KEYS)
+    assert all(key.startswith(("details.", "case.", "client.")) for key in FIELD_REGISTRY)
     report = (Path(__file__).parents[1] / "LOCAL_FIELD_DETECTION_COVERAGE.md").read_text(encoding="utf-8")
     for category, case_type in pairs:
         assert f"| {category} | {case_type} |" in report
         # Every catalog case type exercises the shared local workflow on a
         # common explicit fact. This does not claim template-specific accuracy.
-        result = detect_template_fields("<p>Name:</p>", "en")
+        result = detect_template_fields("<p>Name:</p>", "en", category, case_type)
         assert result["findings"][0]["field_key"] == "details.full_name"
+        assert all(key in FIELD_REGISTRY for key in result["catalog_field_keys"])
 
 
 def test_ai_failure_does_not_modify_or_complete_local_analysis():

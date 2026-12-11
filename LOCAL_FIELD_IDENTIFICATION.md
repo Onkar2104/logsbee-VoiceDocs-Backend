@@ -16,10 +16,14 @@ The confirmation object contains `template_id`, `version_id`, `source_hash`, `fi
 
 ## Catalog coverage
 
-See [LOCAL_FIELD_DETECTION_COVERAGE.md](LOCAL_FIELD_DETECTION_COVERAGE.md). The current source catalog has 16 categories, 51 case types, and 298 system templates (51 primary, 247 supporting). The shared registry contains 24 canonical definitions with English, Hindi, and Marathi aliases. The coverage report distinguishes catalog workflow coverage from per-pattern detection accuracy. Unknown and ambiguous content remains a manual configuration task.
+See [LOCAL_FIELD_DETECTION_COVERAGE.md](LOCAL_FIELD_DETECTION_COVERAGE.md). The current source catalog has 16 categories, 51 case types, and 298 system templates (51 primary, 247 supporting). The registry has 86 canonical keys, including 66 keys generated from system template schemas, and 24 shared multilingual base definitions. The generated case-type index tracks each schema key. English schema labels supplement the Hindi and Marathi aliases. The coverage report distinguishes catalog workflow coverage from per-pattern detection accuracy. Unknown and ambiguous content remains a manual configuration task.
 
 ## Compatibility and operations
 
 No migration or environment variable is required. Google Drive, encrypted database fallback, backup, and 15-day temporary content retention flows remain in the existing storage layer. Optional AI Detection is available in the review panel only when the existing organization preference permits external processing. A selected AI request uses a single model attempt; failures return local suggestions with a generic error so users can continue manually. Formatting behavior is unchanged.
+
+## Performance measurement
+
+On the local development environment, the detector processed a synthetic 484-character, 29-text-node template 500 times in 399.93 ms total (0.800 ms average per detection). Importing the detector and its dependencies took 490.64 ms in a separate fresh-process measurement. This is a local computation microbenchmark; HTTP, authorization, database, Google Drive, and browser latency were not included.
 
 Rollback by deploying the previous backend and frontend revisions together. The added confirmation API and review UI have no persistent schema dependency.
