@@ -11,8 +11,11 @@ from starlette.datastructures import MutableHeaders
 _metrics = ContextVar("performance_metrics", default=None)
 
 
+EXTRA_METRICS = ("drive_download", "drive_upload", "content_resolve", "content_hydrate", "repository_content")
+
+
 def measure(name):
-    if name not in ("auth", "identity"):
+    if name not in ("auth", "identity", *EXTRA_METRICS):
         raise ValueError("Unknown performance metric")
 
     def decorate(fn):
@@ -67,6 +70,9 @@ class PerformanceMiddleware:
             return
         started = perf_counter()
         metrics = {"db": 0.0, "queries": 0, "auth": 0.0, "auth_calls": 0, "identity": 0.0, "identity_calls": 0}
+        for name in EXTRA_METRICS:
+            metrics[name] = 0.0
+            metrics[name + "_calls"] = 0
         token = _metrics.set(metrics)
 
         async def timed_send(message):
@@ -74,6 +80,8 @@ class PerformanceMiddleware:
                 elapsed = (perf_counter() - started) * 1000
                 headers = MutableHeaders(scope=message)
                 headers.append("Server-Timing", f'app;dur={elapsed:.2f}, db;dur={metrics["db"]:.2f}, db_queries;desc="{metrics["queries"]}", auth;dur={metrics["auth"]:.2f}, auth_calls;desc="{metrics["auth_calls"]}", identity;dur={metrics["identity"]:.2f}, identity_calls;desc="{metrics["identity_calls"]}"')
+                for name in EXTRA_METRICS:
+                    headers.append("Server-Timing", f'{name};dur={metrics[name]:.2f}, {name}_calls;desc="{metrics[name + "_calls"]}"')
             await send(message)
 
         try:
