@@ -13,7 +13,7 @@ from app.services.client_service import ClientService
 from app.services.case_template_selection import CaseTemplateSelectionService
 from app.services.legal_case_template_catalog import resolve_case_template
 from app.services.legal_template_analysis import analyze_template
-from app.services.legal_template_placeholders import validate_placeholders
+from app.services.legal_template_placeholders import extract_placeholders, validate_placeholders
 from app.services.template_content_storage import TemplateContentStorage
 from app.services.content_backup_worker import backup_custom_template_after_commit
 from sqlalchemy import select
@@ -146,14 +146,33 @@ class CaseTemplateAnalysis:
                 if cls._snapshot(version) != snapshot:
                     raise HTTPException(409, "Template changed during preparation.")
                 cached = cls._cached(version, digest)
+                # Reuse explicitly declared fields without sending template content
+                # to an external provider. Do not infer party roles or silently
+                # complete an empty or partially declared schema.
+                local_result = None
+                if not cached:
+                    try:
+                        keys = extract_placeholders(source)
+                        if keys:
+                            validate_placeholders(source, version.field_schema)
+                            local_result = {
+                                "content_html": source,
+                                "field_schema": version.field_schema,
+                                "analysis_content_hash": digest,
+                            }
+                    except (ValueError, TypeError):
+                        local_result = None
                 db.rollback()
                 if cached:
                     return response
 
-                # Only reusable source and language leave the backend.
-                from app.services.ai_processing_policy import require_ai_processing_enabled
-                require_ai_processing_enabled(db, user)
-                result = analyze_template(source, language)
+                if local_result is not None:
+                    result = local_result
+                else:
+                    # Only reusable source and language leave the backend.
+                    from app.services.ai_processing_policy import require_ai_processing_enabled
+                    require_ai_processing_enabled(db, user)
+                    result = analyze_template(source, language)
                 if result["analysis_content_hash"] != digest:
                     raise ValueError("Analysis hash mismatch.")
                 validate_placeholders(result["content_html"], result["field_schema"])
