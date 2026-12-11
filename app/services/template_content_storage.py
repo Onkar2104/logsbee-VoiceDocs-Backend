@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from app.core.performance import measure
 from app.services.drive_content_storage import DriveContentStorage
 
 
@@ -27,6 +28,7 @@ class TemplateContentStorage:
                           separators=(",", ":"), sort_keys=True).encode("utf-8")
 
     @classmethod
+    @measure("repository_content")
     def repository_content(cls, resource_path, expected_sha256):
         if resource_path.startswith(("catalog:", "catalog-v1:")):
             from app.resources.legal_templates.v1.legal_template_drafts import get_primary_drafts
@@ -66,6 +68,7 @@ class TemplateContentStorage:
         return DriveContentStorage.upload(db, owner_id, version.id, payload)
 
     @classmethod
+    @measure("content_resolve")
     def resolve(cls, db, template, version):
         """Prefer retained local content, otherwise read the verified external copy."""
         if getattr(version, "content_expired_at", None) is not None:
@@ -85,6 +88,7 @@ class TemplateContentStorage:
             field: getattr(version, field, None) for field in cls.FIELDS}})
 
     @classmethod
+    @measure("content_hydrate")
     def hydrate(cls, db, template, version):
         """Materialize a cleared version for read-only consumers without ORM writes."""
         if getattr(version, "content_expired_at", None) is not None:
