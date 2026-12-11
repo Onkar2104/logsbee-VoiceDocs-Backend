@@ -14,6 +14,7 @@ from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.core.performance import PerformanceMiddleware
+from app.core import performance
 from app.services.drive_content_storage import DriveContentStorage
 from app.services import legacy_snapshot_recovery as recovery
 from app.services import content_backup_worker as worker
@@ -21,6 +22,44 @@ from app.services import content_retention_worker as retention
 from app.services import audio_transcript_storage as transcripts
 from app.services import content_storage_migration as migration
 from app.services.template_content_storage import TemplateContentStorage
+
+
+def test_verified_drive_content_is_reused_within_one_request(monkeypatch):
+    db, owner, file_id = MagicMock(), uuid4(), "canonical-content"
+    payload = {"schema_version": 1, "content": "<p>Original</p>"}
+    encoded = DriveContentStorage._encode(payload)
+    digest = DriveContentStorage._checksum(encoded)
+    connection = object()
+    monkeypatch.setattr(worker.GoogleDriveService, "connection", MagicMock(return_value=connection))
+    monkeypatch.setattr(worker.GoogleDriveService, "_access_token", MagicMock(return_value="test-token"))
+    response = SimpleNamespace(content=encoded)
+    request = MagicMock(return_value=response)
+    monkeypatch.setattr(worker.GoogleDriveService, "_drive_request", request)
+    cache_token = performance._request_cache.set({"entries": {}, "size": 0})
+    try:
+        assert DriveContentStorage.download(db, owner, file_id, digest) == payload
+        assert DriveContentStorage.download(db, owner, file_id, digest) == payload
+        assert request.call_count == 1
+    finally:
+        performance._request_cache.reset(cache_token)
+
+
+def test_verified_drive_content_cache_isolated_by_owner(monkeypatch):
+    db, owner, file_id = MagicMock(), uuid4(), "canonical-content"
+    payload = {"schema_version": 1, "content": "<p>Original</p>"}
+    encoded = DriveContentStorage._encode(payload)
+    digest = DriveContentStorage._checksum(encoded)
+    monkeypatch.setattr(worker.GoogleDriveService, "connection", MagicMock(return_value=object()))
+    monkeypatch.setattr(worker.GoogleDriveService, "_access_token", MagicMock(return_value="test-token"))
+    request = MagicMock(return_value=SimpleNamespace(content=encoded))
+    monkeypatch.setattr(worker.GoogleDriveService, "_drive_request", request)
+    cache_token = performance._request_cache.set({"entries": {}, "size": 0})
+    try:
+        DriveContentStorage.download(db, owner, file_id, digest)
+        DriveContentStorage.download(db, uuid4(), file_id, digest)
+        assert request.call_count == 2
+    finally:
+        performance._request_cache.reset(cache_token)
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ import secrets
 
 from fastapi import HTTPException
 
-from app.core.performance import measure, measure_operation
+from app.core.performance import measure, measure_operation, request_cache_get, request_cache_has, request_cache_set
 from app.services.google_drive_service import GoogleDriveService, DRIVE_API, UPLOAD_API
 
 
@@ -83,8 +83,15 @@ class DriveContentStorage:
         return {"file_id": remote["id"], "sha256": DriveContentStorage._checksum(data), "size": len(data)}
 
     @staticmethod
-    @measure("drive_download")
     def download(db, owner_id, file_id, expected_sha256):
+        cache_key = ("drive-content", id(db), str(owner_id), str(file_id), expected_sha256)
+        if request_cache_has(cache_key):
+            return DriveContentStorage._decode(request_cache_get(cache_key))
+        return DriveContentStorage._download_uncached(db, owner_id, file_id, expected_sha256, cache_key)
+
+    @staticmethod
+    @measure("drive_download")
+    def _download_uncached(db, owner_id, file_id, expected_sha256, cache_key):
         connection = GoogleDriveService.connection(db, str(owner_id))
         if connection is None:
             raise HTTPException(409, "Reconnect the content owner's Google Drive.")
@@ -95,6 +102,8 @@ class DriveContentStorage:
         if DriveContentStorage._checksum(data) != expected_sha256:
             raise HTTPException(502, "Google Drive content integrity check failed.")
         try:
-            return DriveContentStorage._decode(data)
+            payload = DriveContentStorage._decode(data)
+            request_cache_set(cache_key, data)
+            return payload
         except (UnicodeError, ValueError) as exc:
             raise HTTPException(502, "Google Drive content is invalid.") from exc

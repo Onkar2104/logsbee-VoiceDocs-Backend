@@ -319,10 +319,10 @@ def test_formatting_maps_gemini_rate_limit_to_retryable_error(monkeypatch, caplo
     assert "Gemini rate limit received" in caplog.text
     assert "model=gemini-3.8-flash" in caplog.text
     assert "RESOURCE_EXHAUSTED" in caplog.text
-    assert "Quota exceeded for this project." in caplog.text
+    assert "Quota exceeded for this project." not in caplog.text
     assert "retry_after=30" in caplog.text
     assert "test-secret-api-key" not in caplog.text
-    assert "[REDACTED]" in caplog.text
+    assert "message=" not in caplog.text
 
 
 

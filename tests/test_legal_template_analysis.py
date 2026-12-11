@@ -1,5 +1,6 @@
 """Regression tests for reusable template analysis."""
 import json
+import unicodedata
 from types import SimpleNamespace
 
 import httpx
@@ -188,6 +189,32 @@ def test_canonical_collision_rejected():
 def test_terminal_colon_position(label):
     result = compile_analysis(f"<p>{label}:</p>", plan(label))
     assert label + ": {{client.full_name}}" in result["content_html"]
+
+
+def test_ai_offset_inside_english_label_word_moves_after_word_and_colon():
+    html = "<p>5. Details of children:</p>"
+    data = plan("Details of children:", key="details.children")
+    data["field_schema"]["fields"][0]["key"] = "details.children"
+    data["insertions"][0].update({"offset": len("5. Details of childre"), "key": "details.children"})
+
+    result = compile_analysis(html, data)
+
+    assert result["content_html"] == "<p>5. Details of children: {{details.children}}</p>"
+
+
+@pytest.mark.parametrize("label", ["à¤¬à¤¾à¤²à¤•à¤¾à¤‚à¤šà¥‡ à¤¤à¤ªà¤¶à¥€à¤²:", "बच्चों का विवरण:"])
+def test_ai_offset_inside_multilingual_word_moves_after_unicode_word(label):
+    html = f"<p>{label}</p>"
+    data = plan(label, key="details.children")
+    data["field_schema"]["fields"][0]["key"] = "details.children"
+    marker = next(i for i in range(len(label) - 1)
+                  if unicodedata.category(label[i])[0] == "L"
+                  and unicodedata.category(label[i + 1])[0] == "L")
+    data["insertions"][0].update({"offset": marker + 1, "key": "details.children"})
+
+    result = compile_analysis(html, data)
+
+    assert result["content_html"] == "<p>" + label + " {{details.children}}</p>"
 
 
 def test_localized_label_preserved():

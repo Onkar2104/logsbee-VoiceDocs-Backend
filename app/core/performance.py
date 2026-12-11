@@ -36,6 +36,8 @@ def request_cache_set(key, value):
     def size_of(item):
         if isinstance(item, str):
             return len(item.encode("utf-8"))
+        if isinstance(item, (bytes, bytearray)):
+            return len(item)
         if isinstance(item, dict):
             return sum(size_of(k) + size_of(v) for k, v in item.items())
         if isinstance(item, (list, tuple)):

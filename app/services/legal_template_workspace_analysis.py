@@ -13,6 +13,7 @@ from app.services.legal_template_workspace import LegalTemplateWorkspace
 from app.services.legal_template_placeholders import validate_placeholders
 from app.services.template_content_storage import TemplateContentStorage
 from app.services.content_backup_worker import backup_custom_template_after_commit
+from app.services.ai_processing_policy import require_ai_processing_enabled
 
 
 class WorkspaceAnalysis:
@@ -87,11 +88,14 @@ class WorkspaceAnalysis:
 
         result = None
         try:
+            require_ai_processing_enabled(db, user)
             result = analyze_template(source, language)
             if result["analysis_content_hash"] != digest:
                 raise ValueError("Analysis hash mismatch.")
             validate_placeholders(result["content_html"], result["field_schema"])
-        except (HTTPException, ValueError, KeyError, TypeError):
+        except HTTPException as exc:
+            result = None
+        except (ValueError, KeyError, TypeError):
             result = None
 
         try:

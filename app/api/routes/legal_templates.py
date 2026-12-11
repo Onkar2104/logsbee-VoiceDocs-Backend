@@ -29,6 +29,7 @@ from app.services.legal_template_formatting import format_template_content
 from app.services.template_content_storage import TemplateContentStorage
 from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.services.content_backup_worker import backup_custom_template_after_commit
+from app.services.ai_processing_policy import require_ai_processing_enabled
 
 router = APIRouter(prefix="/templates", tags=["Legal Templates"])
 
@@ -184,6 +185,7 @@ def languages(template_id: UUID, db: Session = Depends(get_db),
 @router.post("/{template_id}/translate", response_model=TemplateVersionResponse, status_code=201)
 def translate(template_id: UUID, data: TemplateTranslationRequest, db: Session = Depends(get_db),
               user: LogsbeeUserContext = Depends(get_current_user)):
+    require_ai_processing_enabled(db, user)
     return write(db, Translation.create_system_translation, user, template_id, data)
 
 
@@ -199,11 +201,15 @@ def format_template(template_id: UUID, data: TemplateFormatRequest,
     template = Repository.get_managed(db, user, template_id)
     if template.status == "archived":
         raise HTTPException(409, "Archived templates cannot be formatted.")
+    if data.formatting_method == "ai":
+        require_ai_processing_enabled(db, user)
     # Release the read transaction before the external formatting request.
     db.rollback()
-    formatted, local_fallback = format_template_content(data.original_content_html)
+    formatted, local_fallback = format_template_content(
+        data.original_content_html, data.formatting_method, db=db, user=user)
     return {"formatted_content_html": formatted,
-            "formatting_method": "local" if local_fallback else "ai"}
+            "formatting_method": ("quick" if data.formatting_method == "quick" else
+                                  "local" if local_fallback else "ai")}
 
 
 @router.post("/{template_id}/versions/{version_id}/revision", response_model=TemplateVersionResponse, status_code=201)

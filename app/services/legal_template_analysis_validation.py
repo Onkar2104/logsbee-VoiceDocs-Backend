@@ -1,6 +1,7 @@
 """Compile AI-proposed insertions without accepting AI-generated HTML."""
 from html import escape
 from html.parser import HTMLParser
+import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -58,6 +59,23 @@ def parse_source(html):
     return parser
 
 
+def _is_word_character(character):
+    return character == "_" or unicodedata.category(character)[0] in {"L", "M", "N"}
+
+
+def _safe_insertion_offset(text, offset):
+    """Move ambiguous AI offsets out of words and to the end of their text node."""
+    if 0 < offset < len(text) and _is_word_character(text[offset - 1]) and _is_word_character(text[offset]):
+        # An interior word offset has no reliable semantic boundary. Keep the
+        # entire label together by placing the field at the end of this HTML
+        # text node instead of guessing which later word the model intended.
+        offset = len(text.rstrip())
+    if text[offset:].lstrip().startswith((":", "：")):
+        colon = offset + (len(text[offset:]) - len(text[offset:].lstrip()))
+        offset = colon + 1
+    return offset
+
+
 def compile_analysis(html, raw_plan):
     source = parse_source(html)
     plan = AnalysisPlan.model_validate(raw_plan)
@@ -83,10 +101,9 @@ def compile_analysis(html, raw_plan):
         node = source.nodes[item.node]
         if item.offset > len(node):
             raise ValueError("Invalid insertion offset.")
-        # Move a slot immediately before a terminal colon to after it.
-        if node[item.offset:].strip() in (":", "："):
-            item = item.model_copy(update={"offset": len(node.rstrip())})
-        location = (item.node, item.offset)
+        offset = _safe_insertion_offset(node, item.offset)
+        item = item.model_copy(update={"offset": offset})
+        location = (item.node, offset)
         if location in locations:
             raise ValueError("Overlapping insertion locations.")
         locations.add(location)
@@ -98,7 +115,9 @@ def compile_analysis(html, raw_plan):
             continue
         value = source.nodes[part]
         for item in sorted(edits.get(part, []), key=lambda x: x.offset, reverse=True):
-            value = value[:item.offset] + " {{" + item.key + "}} " + value[item.offset:]
+            left = "" if item.offset == 0 or value[item.offset - 1].isspace() else " "
+            right = "" if item.offset == len(value) or value[item.offset].isspace() else " "
+            value = value[:item.offset] + left + "{{" + item.key + "}}" + right + value[item.offset:]
         rendered.append(escape(value, quote=False))
     compiled = "".join(rendered)
     schema = plan.field_schema.model_dump(mode="json")

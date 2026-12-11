@@ -151,6 +151,8 @@ class CaseTemplateAnalysis:
                     return response
 
                 # Only reusable source and language leave the backend.
+                from app.services.ai_processing_policy import require_ai_processing_enabled
+                require_ai_processing_enabled(db, user)
                 result = analyze_template(source, language)
                 if result["analysis_content_hash"] != digest:
                     raise ValueError("Analysis hash mismatch.")

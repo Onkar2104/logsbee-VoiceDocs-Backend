@@ -11,6 +11,7 @@ from app.models.document_format_version import DocumentFormatVersion
 from app.models.user_settings import UserSettings
 from app.services.document_formatting_service import DocumentFormattingService, sanitize_editor_html
 from app.services.google_drive_service import GoogleDriveService
+from app.services.ai_processing_policy import require_ai_processing_enabled
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
@@ -139,6 +140,13 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         raise HTTPException(status_code=422, detail="Choose either AI drafting or formatting-only mode.")
     if drafting_mode and document_mode == "format":
         document_mode = "draft"
+    formatting_method = payload.get("formatting_method", "quick")
+    if formatting_method not in {"quick", "ai"}:
+        raise HTTPException(422, "Choose AI Format or Quick Format.")
+    if formatting_method == "quick" and document_mode == "draft":
+        raise HTTPException(422, "Quick Format supports presentation-only formatting, not AI document drafting.")
+    if formatting_method == "ai":
+        require_ai_processing_enabled(db, user)
 
     metadata_keys = {"formatting_mode", "jurisdiction", "legal_category", "document_type"}
     template_improvement = document.source_type == "template"
@@ -196,19 +204,30 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         if value.strip():
             clean_legal_draft_details[field] = value.strip()
 
-    structured, html = DocumentFormattingService.format_transcript(
-        source,
-        legal_context=legal_context,
-        drafting_mode=drafting_mode,
-        document_mode=document_mode,
-        document_title=document.title,
-        additional_legal_details=clean_legal_draft_details,
-        template_improvement=template_improvement,
-    )
-    formatting_fallback = False
+    if formatting_method == "quick":
+        structured, html = DocumentFormattingService._template_source_fallback(source)
+    elif template_improvement and not DocumentFormattingService.can_apply_template_layout(original_source):
+        safe_original, _ = sanitize_editor_html(original_source)
+        structured, html = ({"blocks": [], "formatting_fallback": True,
+                             "formatting_fallback_reason": "unsupported_source_structure"}, safe_original)
+    else:
+        structured, html = DocumentFormattingService.format_transcript(
+            source,
+            legal_context=legal_context,
+            drafting_mode=drafting_mode,
+            document_mode=document_mode,
+            document_title=document.title,
+            additional_legal_details=clean_legal_draft_details,
+            template_improvement=template_improvement,
+        )
+    formatting_fallback = bool(structured.pop("formatting_fallback", False))
     if template_improvement:
-        html, formatting_fallback = DocumentFormattingService.render_template_layout(
+        html, renderer_fallback = DocumentFormattingService.render_template_layout(
             original_source, structured, html, images)
+        formatting_fallback = formatting_fallback or renderer_fallback
+        if formatting_fallback:
+            logger.info("Template document formatting used local layout (category=%s)",
+                        structured.get("formatting_fallback_reason") or "provider_fallback")
         # Store the actual resulting visible content, not an unused AI plan.
         _, visible = sanitize_editor_html(html)
         structured = {"blocks": [{"type": "paragraph", "text": visible}]}
@@ -232,17 +251,18 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         version_number=(latest.version_number + 1) if latest else 1,
         content_json=structured,
         content_html=html,
-        legal_metadata=({
-            "formatting_mode": "legal",
+        legal_metadata={
+            "formatting_mode": "legal" if legal_context else "general",
             "drafting_mode": drafting_mode,
             "document_mode": document_mode,
-            "source": ("template_local_format" if formatting_fallback else "template_improvement") if template_improvement else "ai_format",
-            "formatting_method": "local" if formatting_fallback else "ai",
-            **legal_context,
-        } if legal_context else {
-            "formatting_mode": "general",
-            "document_mode": document_mode,
-        }),
+            "source": (("template_quick_format" if formatting_method == "quick" else
+                        "template_local_format" if formatting_fallback else "template_improvement")
+                       if template_improvement else ("quick_format" if formatting_method == "quick" else
+                                                     "local_format_fallback" if formatting_fallback else "ai_format")),
+            "formatting_method": ("quick" if formatting_method == "quick" else
+                                  "local" if formatting_fallback else "ai"),
+            **(legal_context or {}),
+        },
         created_by=uuid.UUID(user.id),
     )
     db.add(version)
@@ -272,7 +292,8 @@ def format_document(document_id: uuid.UUID, payload: dict | None = None, db: Ses
         "content_json": version.content_json,
         "content_html": version.content_html,
         "legal_metadata": version.legal_metadata,
-        "formatting_method": "local" if formatting_fallback else "ai",
+        "formatting_method": ("quick" if formatting_method == "quick" else
+                              "local" if formatting_fallback else "ai"),
         "backup_status": version.backup_status,
         "created_at": version.created_at,
     }

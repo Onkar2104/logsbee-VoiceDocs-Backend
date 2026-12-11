@@ -27,36 +27,22 @@ logger = logging.getLogger(__name__)
 
 
 def _log_gemini_rate_limit(response: httpx.Response, model: str) -> None:
-    """Log limited provider diagnostics without exposing credentials or request data."""
+    """Log provider metadata only; error bodies can echo confidential request data."""
     provider_status = None
-    provider_message = "Provider returned a non-JSON error response."
     try:
         payload = response.json()
         error = payload.get("error", {}) if isinstance(payload, dict) else {}
         if isinstance(error, dict):
             provider_status = error.get("status")
-            message = error.get("message")
-            if isinstance(message, str):
-                provider_message = message[:500]
     except (ValueError, TypeError):
         pass
-
-    api_key = settings.gemini_api_key
-    if isinstance(api_key, str) and api_key:
-        provider_message = provider_message.replace(api_key, "[REDACTED]")
-    provider_message = re.sub(
-        r"(?i)(key|token|authorization)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
-        provider_message,
-    )
     retry_after = response.headers.get("Retry-After")
     logger.warning(
-        "Gemini rate limit received (model=%s, http_status=%s, provider_status=%s, retry_after=%s, provider_message=%s)",
+        "Gemini rate limit received (model=%s, http_status=%s, provider_status=%s, retry_after=%s)",
         model,
         response.status_code,
         provider_status,
         retry_after,
-        provider_message,
     )
 
 
@@ -489,6 +475,16 @@ class DocumentFormattingService:
         while index < len(blocks):
             block = blocks[index]
             kind = block["type"]
+            if kind == "number" and re.match(
+                r"^\s*(?:\(?\d+[.)]|\(?[A-Za-z][.)]|\(?[ivxlcdmIVXLCDM]+[.)])\s+",
+                block["text"],
+            ):
+                # The literal legal paragraph marker is part of the source.
+                # Render it as a paragraph so the browser does not add a
+                # second automatic list marker in addition to that wording.
+                parts.append(f"<p>{escape(block['text']).replace(chr(10), '<br>')}</p>")
+                index += 1
+                continue
             if kind in {"bullet", "number"}:
                 tag = "ul" if kind == "bullet" else "ol"
                 items = []
@@ -517,6 +513,20 @@ class DocumentFormattingService:
         # Only source line indices and presentation roles come from the model.
         # All rendered text comes from the trusted original, never the model.
         lines = [line.strip() for line in source.splitlines() if line.strip()]
+        if len(lines) == 1:
+            candidate = lines[0]
+            markers = list(re.finditer(r"(?<!\S)(\d{1,3})[.)]\s+(?=[^\W\d_])", candidate))
+            values = []
+            for marker in markers:
+                try:
+                    values.append(int("".join(str(unicodedata.digit(char)) for char in marker.group(1))))
+                except (TypeError, ValueError):
+                    values.append(-1)
+            if len(markers) > 1 and all(right == left + 1 for left, right in zip(values, values[1:])):
+                lines = [candidate[:markers[0].start()].strip()] if candidate[:markers[0].start()].strip() else []
+                lines.extend(candidate[marker.start():next_marker.start()].strip()
+                             for marker, next_marker in zip(markers, markers[1:]))
+                lines.append(candidate[markers[-1].start():].strip())
         roles = {"title", "heading", "paragraph"}
         valid = isinstance(plan, dict) and set(plan) == {"layout"} and isinstance(plan.get("layout"), list)
         items = plan["layout"] if valid else []
@@ -539,7 +549,8 @@ class DocumentFormattingService:
             if role == "heading":
                 block["level"] = 2
             blocks.append(block)
-        structured = {"blocks": blocks, "formatting_fallback": not valid}
+        structured = {"blocks": blocks, "formatting_fallback": not valid,
+                      "formatting_fallback_reason": "invalid_layout_plan" if not valid else None}
         return structured, cls._to_html(structured)
 
     @classmethod
@@ -547,6 +558,10 @@ class DocumentFormattingService:
                                images: dict[str, str]) -> tuple[str, bool]:
         """Apply roles to simple source blocks; keep rich markup if mapping is unsafe."""
         local = bool(structured.pop("formatting_fallback", False))
+        fallback_reason = structured.get("formatting_fallback_reason")
+        def preserve(reason):
+            structured["formatting_fallback_reason"] = reason
+            return safe, True
         if not re.search(r"</?(?:p|div|h[1-6]|ul|ol|li|br|strong|b|em|i|u|s|blockquote|a|img)\b", original, re.I):
             return html, local
         safe, _ = sanitize_editor_html(original)
@@ -555,21 +570,29 @@ class DocumentFormattingService:
         # Lists, quotes, multi-line blocks and standalone images must not be
         # flattened just to satisfy the model's proposed line layout.
         if not matches or "".join(m.group(0) for m in matches) != safe:
-            return safe, True
+            return preserve("complex_source_structure")
         blocks = structured.get("blocks", [])
+        if len(matches) == 1 and len(blocks) > 1:
+            tag, inner = matches[0].groups()
+            if not re.search(r"<", inner):
+                _, visible = sanitize_editor_html(safe)
+                block_text = "\n".join(block.get("text", "") for block in blocks)
+                if " ".join(visible.split()) == " ".join(block_text.split()):
+                    structured["formatting_fallback_reason"] = fallback_reason
+                    return html, local
         if len(matches) != len(blocks):
-            return safe, True
+            return preserve("source_block_count_mismatch")
         rendered = []
         for match, block in zip(matches, blocks):
             tag, inner = match.groups()
             if re.search(r"<(?:p|h[1-3]|ul|ol|li|blockquote|br|img)\b", inner):
-                return safe, True
+                return preserve("nested_unsupported_markup")
             try:
                 _, visible = sanitize_editor_html(match.group(0))
             except HTTPException:
-                return safe, True
+                return preserve("unsafe_source_markup")
             if " ".join(visible.split()) != " ".join(block["text"].split()):
-                return safe, True
+                return preserve("source_text_mapping_mismatch")
             role = block.get("type")
             new_tag = {"title": "h1", "heading": "h2"}.get(role, tag)
             # Preserve existing semantic headings and inline formatting.
@@ -581,6 +604,21 @@ class DocumentFormattingService:
     @classmethod
     def _template_source_fallback(cls, source: str) -> tuple[dict, str]:
         return cls._template_layout_result(source)
+
+    @classmethod
+    def can_apply_template_layout(cls, original: str) -> bool:
+        """Whether the current renderer can safely map AI block roles to source HTML."""
+        if not re.search(r"</?(?:p|h[1-3]|strong|b|em|i|u|s|a)\b", original, re.I):
+            return True
+        try:
+            safe, _ = sanitize_editor_html(original)
+        except HTTPException:
+            return False
+        matches = list(re.finditer(r"<(p|h[1-3])>(.*?)</\1>", safe, re.S))
+        return bool(matches) and "".join(match.group(0) for match in matches) == safe and all(
+            not re.search(r"<(?:p|h[1-3]|ul|ol|li|blockquote|br|img)\b", match.group(2))
+            for match in matches
+        )
 
     @classmethod
     @measure("gemini_ai")
@@ -1058,6 +1096,8 @@ class DocumentFormattingService:
                     required_source_ids=required_source_ids,
                     required_source_text=source if not is_drafting else None,
                 )
+                structured["formatting_fallback"] = True
+                structured["formatting_fallback_reason"] = "source_preservation_fallback"
                 logger.warning(
                     "Legal formatting used verbatim source fallback after validation failure (original_error=%s)",
                     validation_error.detail,

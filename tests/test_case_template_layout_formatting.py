@@ -24,6 +24,12 @@ def test_layout_plan_uses_original_text_not_provider_text():
     assert service.sanitize_editor_html(html)[1] == SOURCE
 
 
+def test_renderer_capability_check_rejects_structures_it_cannot_map():
+    assert Formatter.can_apply_template_layout("<p>Title</p><h2>Facts</h2>")
+    assert not Formatter.can_apply_template_layout("<p>Title</p><ol><li>Facts</li></ol>")
+    assert Formatter.can_apply_template_layout("Plain source line")
+
+
 @pytest.mark.parametrize("plan", [
     {"layout": [{"index": 0, "role": "title"}]},
     {"layout": [{"index": 1, "role": "title"}, {"index": 0, "role": "paragraph"}, {"index": 2, "role": "paragraph"}]},
@@ -114,3 +120,47 @@ def test_render_keeps_lists_and_links():
     result, local = Formatter.render_template_layout(original, structured, html, images)
     assert local
     assert result == service.sanitize_editor_html(original)[0]
+
+
+def test_numbered_content_in_a_single_paragraph_is_segmented_without_rewriting():
+    original = "<p>1. Details of marriage: supplied wording. 2. Details of disputes: supplied facts.</p>"
+    source, images = Formatter.prepare_source_with_image_placeholders(original)
+    plan = {"layout": [
+        {"index": 0, "role": "paragraph"},
+        {"index": 1, "role": "heading"},
+    ]}
+    structured, html = Formatter._template_layout_result(source, plan)
+
+    result, local = Formatter.render_template_layout(original, structured, html, images)
+
+    assert not local
+    assert "<p>1. Details of marriage: supplied wording.</p>" in result
+    assert "<h2>2. Details of disputes: supplied facts.</h2>" in result
+    assert service.sanitize_editor_html(result)[1].replace("\n", " ") == original.removeprefix("<p>").removesuffix("</p>")
+
+
+@pytest.mark.parametrize("marker", ["1.", "(a)", "iv.", "२."])
+def test_literal_list_markers_do_not_get_a_second_ordered_list_marker(marker):
+    html = Formatter._to_html({"blocks": [{"type": "number", "text": f"{marker} Source wording"}]})
+    assert "<ol>" not in html
+    assert f"<p>{marker} Source wording</p>" == html
+
+
+def test_number_blocks_without_literal_markers_keep_semantic_list_markup():
+    html = Formatter._to_html({"blocks": [
+        {"type": "number", "text": "First item"},
+        {"type": "number", "text": "Second item"},
+    ]})
+    assert html == "<ol><li>First item</li><li>Second item</li></ol>"
+
+
+def test_underscore_legal_blanks_remain_literal_with_emphasis_preserved():
+    original = "<p><em>Aged</em> ____ years, Petition No. ________</p><p>Signature: __________________</p>"
+    source, images = Formatter.prepare_source_with_image_placeholders(original)
+    structured, html = Formatter._template_source_fallback(source)
+    formatted, local = Formatter.render_template_layout(original, structured, html, images)
+
+    assert local
+    assert service.sanitize_editor_html(formatted)[1] == service.sanitize_editor_html(original)[1]
+    assert "____ years" in service.sanitize_editor_html(formatted)[1]
+    assert "<em>Aged</em>" in formatted
