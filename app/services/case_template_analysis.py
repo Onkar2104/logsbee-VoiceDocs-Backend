@@ -111,17 +111,17 @@ class CaseTemplateAnalysis:
                 pinned = data.model_copy(update={"template": data.template.model_copy(
                     update={"template_id": template_id, "version_id": version_id})})
             return cls._load(db, user, client_id, pinned, lock=lock)
-        return cls._prepare(db, load)
+        return cls._prepare(db, user, load)
 
     @classmethod
     def prepare_supporting(cls, db, user, case_id, template_id, version_id):
         def load(tid=None, vid=None, *, lock=False):
             return cls._load_supporting(db, user, case_id, tid or template_id,
                                         vid or version_id, lock=lock)
-        return cls._prepare(db, load)
+        return cls._prepare(db, user, load)
 
     @classmethod
-    def _prepare(cls, db, load):
+    def _prepare(cls, db, user, load):
         """Own transaction boundaries; never call from atomic case creation."""
         try:
             template, version = load()
