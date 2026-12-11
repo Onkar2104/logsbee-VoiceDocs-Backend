@@ -168,6 +168,37 @@ def test_revision_copies_source_without_mutating_active_version(monkeypatch):
     db.commit.assert_not_called()
 
 
+def test_revision_reuses_source_drive_reference_for_unchanged_content(monkeypatch):
+    owner = uuid4()
+    template = SimpleNamespace(id=uuid4(), status="published", template_scope="custom", created_by=owner)
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    source = draft(activated_at=object(), storage_owner_user_id=owner,
+                   canonical_drive_file_id="verified-drive-file", canonical_content_sha256="verified-digest")
+    db = Mock()
+    db.scalar.side_effect = [source, None, 4]
+
+    revision = LegalTemplateWorkspace.create_revision(db, None, template.id, source.id)
+
+    assert revision.canonical_drive_file_id == source.canonical_drive_file_id
+    assert revision.canonical_content_sha256 == source.canonical_content_sha256
+    assert revision.fallback_created_at is not None
+
+
+def test_revision_does_not_reuse_drive_reference_owned_by_another_user(monkeypatch):
+    template_owner, source_owner = uuid4(), uuid4()
+    template = SimpleNamespace(id=uuid4(), status="published", template_scope="custom", created_by=template_owner)
+    monkeypatch.setattr(Repository, "get_managed", Mock(return_value=template))
+    source = draft(activated_at=object(), storage_owner_user_id=source_owner,
+                   canonical_drive_file_id="other-owner-file", canonical_content_sha256="verified-digest")
+    db = Mock()
+    db.scalar.side_effect = [source, None, 4]
+
+    revision = LegalTemplateWorkspace.create_revision(db, None, template.id, source.id)
+
+    assert revision.canonical_drive_file_id is None
+    assert revision.canonical_content_sha256 is None
+
+
 @pytest.mark.parametrize("status", [403, 404])
 def test_revision_access_denied(monkeypatch, status):
     monkeypatch.setattr(Repository, "get_managed", Mock(side_effect=HTTPException(status)))

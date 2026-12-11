@@ -107,9 +107,20 @@ class LegalTemplateWorkspace:
           .with_for_update().execution_options(populate_existing=True))
         if existing is not None:
             raise HTTPException(409, "An editable revision already exists for this language. Open it in version history.")
-        return cls.save_draft(
+        revision = cls.save_draft(
             db, user, template_id, language_code=source.language_code,
             original_content_html=source_content["original_content_html"],
             formatted_content_html=source_content["formatted_content_html"],
             active_content_variant=source.active_content_variant,
         )
+        # A revision initially contains the exact same content as its source.
+        # Reuse the source's verified Drive object when available. The normal
+        # post-commit backup path recomputes the snapshot digest and only skips
+        # upload when it still matches this reference; edited content therefore
+        # follows the existing upload and verification workflow.
+        source_owner = getattr(source, "storage_owner_user_id", None) or template.created_by
+        if (source.canonical_drive_file_id and source.canonical_content_sha256
+                and str(source_owner) == str(revision.storage_owner_user_id)):
+            revision.canonical_drive_file_id = source.canonical_drive_file_id
+            revision.canonical_content_sha256 = source.canonical_content_sha256
+        return revision

@@ -12,6 +12,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
+from app.models.legal_template import LegalTemplate, LegalTemplateVersion
 from app.core.performance import PerformanceMiddleware
 from app.services.drive_content_storage import DriveContentStorage
 from app.services import legacy_snapshot_recovery as recovery
@@ -132,6 +133,31 @@ def test_stage_preserves_fallback_on_readback_mismatch(monkeypatch):
     assert row.content == "original"
     assert row.canonical_drive_file_id is None
     db.rollback.assert_called_once()
+
+
+def test_stage_reuses_matching_verified_template_drive_reference(monkeypatch):
+    import hashlib
+    import json
+
+    owner, template_id, version_id = uuid4(), uuid4(), uuid4()
+    fields = {"content_html": "<p>Same</p>", "original_content_html": "<p>Same</p>",
+              "formatted_content_html": None}
+    raw = json.dumps({"schema_version": 1, **fields}, ensure_ascii=False,
+                     allow_nan=False, separators=(",", ":")).encode("utf-8")
+    row = SimpleNamespace(template_id=template_id, storage_owner_user_id=owner,
+        is_deleted=False, content_expired_at=None, fallback_created_at=datetime.now(timezone.utc),
+        canonical_drive_file_id="verified-source-file",
+        canonical_content_sha256=hashlib.sha256(raw).hexdigest(), **fields)
+    parent = SimpleNamespace(template_scope="custom", created_by=owner)
+    db = MagicMock()
+    db.get.side_effect = [row, parent]
+    upload = MagicMock()
+    monkeypatch.setattr(worker.DriveContentStorage, "upload", upload)
+
+    assert worker.stage(db, LegalTemplateVersion, version_id, owner,
+                        ("content_html", "original_content_html", "formatted_content_html"))
+    upload.assert_not_called()
+    db.commit.assert_not_called()
 
 
 def test_retention_requires_explicit_switches(monkeypatch):

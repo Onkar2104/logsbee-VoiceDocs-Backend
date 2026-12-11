@@ -16,6 +16,14 @@ Values contain elapsed milliseconds and operation counts only. The instrumentati
 
 The backend shares verified template content, Google Drive connection rows and freshly issued access tokens within a single request. The cache is isolated by request and keyed with organization/owner/resource/version/storage references and checksums where applicable. It is bounded to eight entries and 2 MiB. It is discarded when the request ends, including when response timing is disabled. Authorization remains in the existing route/service path, and Drive content is checksum-verified before caching. Writes change the cache identity through storage metadata; no browser or persistent content cache is added. Drive HTTP uses a shared connection pool with per-call authorization headers; the pool closes at application shutdown.
 
+## Workspace revision save follow-up
+
+Creating a draft revision copies the selected activated version's content without changing that source version. When the source already has canonical Google Drive metadata owned by the same template owner, the new draft inherits that file ID and SHA-256 metadata. The existing post-commit backup stage recomputes the new draft's canonical snapshot digest; it reuses the reference only when the exact payload still matches. A mismatch continues through the existing Drive upload path, so content changes are not attached to a stale object. No Drive file is deleted and no storage policy or retention limit changes. Revisions whose source lacks a matching owner-scoped canonical reference continue through the established backup workflow.
+
+The revision endpoint response already includes the newly created draft content. The template editor now seeds its selected-version state from that mutation response and skips the follow-up detail fetch for that same version. The refreshed metadata list still loads and selects the draft normally. This removes the avoidable post-revision content request; it does not remove the initial authorized source-content resolution needed to create the copy.
+
+These are code-level operation reductions; no live Google Drive benchmark was run in this workspace. Verify with the same owner and template using `Server-Timing`: for a source with canonical metadata matching the copied payload, the revision save should have no staging upload or file search, and the frontend should not issue a second detail GET for the newly created revision. If copied content does not match the source digest, an upload remains required.
+
 ## Rollout and rollback
 
 Deploy the backend and frontend feature branches together so the editor requests content through the selected-version endpoint. Keep `PERFORMANCE_TIMING_ENABLED=false` unless collecting timings. No migrations, new workers or paid services are required. Use the current feature branch deployment process and keep both repositories on their performance branches; do not merge to `main` as part of this change.
