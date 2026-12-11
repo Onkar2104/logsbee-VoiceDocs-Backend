@@ -11,6 +11,7 @@ from app.schemas.legal_template import (
     TemplateCreate, TemplateUpdate, TemplateVersionCreate, TemplateReviewRequest,
     TemplatePreviewRequest, TemplateTranslationRequest, TemplateResponse,
     TemplateVersionResponse, TemplateListResponse, TemplateVersionListResponse,
+    TemplateVersionMetadataResponse,
     TemplateSelectionResponse, TemplatePreviewResponse,
     TemplateWorkspaceSave, TemplateWorkspaceResult, TemplateFormatRequest, TemplateFormatResponse,
 )
@@ -39,6 +40,12 @@ def version_response(db, template, version):
     if version.content_expired_at is not None:
         return response
     return response.model_copy(update=TemplateContentStorage.resolve(db, template, version))
+
+
+def version_metadata_response(template, version):
+    from app.services.content_storage_status import storage_fields
+    return TemplateVersionMetadataResponse.model_validate(version).model_copy(
+        update=storage_fields(version, system=template.template_scope == "system"))
 
 
 def write(db, operation, *args, **kwargs):
@@ -120,7 +127,7 @@ def list_versions(template_id: UUID, page: int = Query(1, ge=1, le=100000),
     result = Versions.list_versions(db, user, template_id, page=page, page_size=page_size,
                                   language_code=language_code, include_managed=include_managed)
     template = Repository.get_visible(db, user, template_id, include_managed=include_managed)
-    result["items"] = [version_response(db, template, item) for item in result["items"]]
+    result["items"] = [version_metadata_response(template, item) for item in result["items"]]
     return result
 
 
