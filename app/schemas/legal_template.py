@@ -153,6 +153,7 @@ class TemplateVersionResponse(BaseModel):
     content_html: str
     field_schema: TemplateFieldSchema
     review_status: ReviewStatus
+    reviewed_by: UUID | None = None
     reviewed_at: datetime | None = None
     published_at: datetime | None = None
     original_content_html: str | None = None
@@ -177,6 +178,7 @@ class TemplateVersionMetadataResponse(BaseModel):
     language_code: str
     field_schema: TemplateFieldSchema
     review_status: ReviewStatus
+    reviewed_by: UUID | None = None
     reviewed_at: datetime | None = None
     published_at: datetime | None = None
     active_content_variant: Literal["original", "formatted"] = "original"

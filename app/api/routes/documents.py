@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies.current_user import get_access_token, get_current_user
+from app.core.performance import measure
 from app.db.session import get_db
 from app.schemas.document import (
     DocumentCreate, DocumentUpdate, DocumentResponse, DocumentAssociation, DocumentAssociationResponse,
@@ -600,6 +601,7 @@ def backup_document(document_id: uuid.UUID, db: Session = Depends(get_db), user:
     return DocumentService.backup(db, document_id, user)
 
 
+@measure("document_serialization")
 def _document_response(db: Session, document, user) -> DocumentResponse:
     can_edit = DocumentService._can_manage(document, user)
     if not can_edit:

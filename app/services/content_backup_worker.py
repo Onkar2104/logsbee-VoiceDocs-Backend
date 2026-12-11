@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 
 from sqlalchemy import select, or_, func
+from app.core.performance import measure
 from app.core.config import settings
 from app.models.document import Document
 from app.models.document_format_version import DocumentFormatVersion
@@ -17,6 +18,7 @@ from app.services.template_content_storage import TemplateContentStorage
 log = logging.getLogger(__name__)
 
 
+@measure("content_staging")
 def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     row = db.get(model, row_id)
     if row is None or getattr(row, "is_deleted", False) or row.content_expired_at is not None:
@@ -96,6 +98,7 @@ def stage(db, model, row_id, owner_id, fields, *, verify_readback=False):
     return True
 
 
+@measure("content_backup")
 def backup_custom_template_after_commit(db, version_id):
     """Best-effort immediate backup; call only after the authorized write commits."""
     try:

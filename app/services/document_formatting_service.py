@@ -16,6 +16,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.core.config import settings
+from app.core.performance import measure, measure_operation
 from app.services.legal_formatting_guidance import (
     get_document_type_guidance,
     get_fallback_section_heading,
@@ -581,6 +582,7 @@ class DocumentFormattingService:
         return cls._template_layout_result(source)
 
     @classmethod
+    @measure("gemini_ai")
     def format_transcript(
         cls,
         transcript: str,
@@ -863,7 +865,8 @@ class DocumentFormattingService:
                             elapsed_ms,
                         )
                         if attempt + 1 < max_attempts:
-                            time.sleep(1.0)
+                            with measure_operation("gemini_retry"):
+                                time.sleep(1.0)
                         continue
 
                     elapsed_ms = int((time.monotonic() - started_at) * 1000)
@@ -892,7 +895,8 @@ class DocumentFormattingService:
                                 delay = min(10.0, max(0.0, float(retry_after))) if retry_after else 1.0
                             except (TypeError, ValueError):
                                 delay = 1.0
-                            time.sleep(delay)
+                            with measure_operation("gemini_retry"):
+                                time.sleep(delay)
                         continue
 
                     response = candidate_response
